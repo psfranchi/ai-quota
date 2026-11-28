@@ -1,0 +1,216 @@
+"""Fetch all providers, apply caching, history and pace analysis."""
+
+from __future__ import annotations
+
+import fcntl
+import json
+import os
+import time
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeout
+from dataclasses import fields
+from datetime import timedelta
+
+from . import history, pace, paths
+from .model import ProviderResult, Window, iso, parse_iso, utcnow
+from .providers import PROVIDERS
+
+SCHEMA_VERSION = 1
+STALE_KEEP = timedelta(hours=24)
+LOCK_WAIT_SECONDS = 30      # how long to wait for another process's fetch
+FETCH_DEADLINE_SECONDS = 40  # overall budget for all providers (per-request timeout is 15 s)
+
+
+def _cache_file():
+    return paths.cache_dir() / "last.json"
+
+
+def _load_cache() -> dict | None:
+    """The last snapshot, or None if missing, from another schema or malformed."""
+    try:
+        data = json.loads(_cache_file().read_text())
+        if not isinstance(data, dict) or data.get("version") != SCHEMA_VERSION:
+            return None
+        provs = data.get("providers")
+        if not isinstance(provs, list) or not all(isinstance(p, dict) and isinstance(p.get("id"), str) for p in provs):
+            return None
+        if not isinstance(data.get("generated_at"), str):
+            return None
+        return data
+    except Exception:
+        return None
+
+
+def _from_dict(d: dict) -> ProviderResult:
+    wf = {f.name for f in fields(Window)}
+    pf = {f.name for f in fields(ProviderResult)}
+    p = {k: v for k, v in d.items() if k in pf}
+    p["windows"] = [Window(**{k: v for k, v in w.items() if k in wf}) for w in d.get("windows", [])]
+    return ProviderResult(**p)
+
+
+def severity(pct: float | None, cfg: dict) -> str:
+    if pct is None:
+        return "unknown"
+    g = cfg["general"]
+    if pct >= g["crit_pct"]:
+        return "critical"
+    if pct >= g["warn_pct"]:
+        return "warning"
+    return "normal"
+
+
+def _fetch_one(pid: str, cfg: dict) -> ProviderResult:
+    mod = PROVIDERS[pid]
+    try:
+        return mod.fetch(cfg.get(pid, {}))
+    except Exception as e:  # a provider bug must never take down the others
+        return ProviderResult(id=pid, name=mod.NAME, status="error", error=f"internal error: {type(e).__name__}")
+
+
+def _fetch_all(enabled: list[str], cfg: dict) -> list[ProviderResult]:
+    """Fetch providers in parallel under one overall deadline. A provider that
+    is still running when the deadline passes is reported as timed out (its
+    thread may linger until its own request timeout; fine for a CLI)."""
+    ex = ThreadPoolExecutor(max_workers=len(enabled) or 1)
+    try:
+        futures = {pid: ex.submit(_fetch_one, pid, cfg) for pid in enabled}
+        deadline = time.monotonic() + FETCH_DEADLINE_SECONDS
+        results = []
+        for pid, fut in futures.items():
+            try:
+                results.append(fut.result(timeout=max(0.0, deadline - time.monotonic())))
+            except FutureTimeout:
+                results.append(ProviderResult(id=pid, name=PROVIDERS[pid].NAME, status="error",
+                                              error=f"timed out after {FETCH_DEADLINE_SECONDS} s"))
+        return results
+    finally:
+        ex.shutdown(wait=False, cancel_futures=True)
+
+
+def _restore_stale(res: ProviderResult, prev: dict | None, now) -> ProviderResult | None:
+    """Last good data for a provider whose fetch failed or whose login expired."""
+    if res.status not in ("error", "expired") or not prev or not prev.get("windows"):
+        return None
+    if prev.get("status") != "ok" and not prev.get("stale"):
+        return None
+    fetched = parse_iso(prev.get("fetched_at"))
+    if not fetched or now - fetched >= STALE_KEEP:
+        return None
+    try:
+        old = _from_dict(prev)
+    except (TypeError, ValueError, AttributeError):
+        return None
+    old.error = res.error
+    if res.status == "expired":
+        old.status, old.hint = "expired", res.hint
+    else:
+        old.status, old.hint = "ok", None
+    return old
+
+
+def _unavailable(enabled: list[str], cfg: dict, now, error: str) -> dict:
+    out = [dict(ProviderResult(id=pid, name=PROVIDERS[pid].NAME, status="error", error=error).to_dict(),
+                stale=False, severity="unknown") for pid in enabled]
+    return _snapshot(out, cfg, now)
+
+
+def _snapshot(out: list[dict], cfg: dict, now) -> dict:
+    # Only providers we actually have numbers for count towards the worst value;
+    # an errored provider must not read as "0% used, all fine".
+    usable = [w["used_pct"] for p in out if (p["status"] == "ok" or p.get("stale")) for w in p["windows"]]
+    worst = max(usable) if usable else None
+    return {
+        "version": SCHEMA_VERSION,
+        "generated_at": iso(now),
+        "from_cache": False,
+        "providers": out,
+        "worst_pct": worst,
+        "severity": severity(worst, cfg),
+        "settings": {k: cfg["general"][k] for k in
+                     ("refresh_seconds", "warn_pct", "crit_pct", "notify_pcts", "pace_alerts")},
+    }
+
+
+def _acquire(fd: int, wait: bool) -> bool:
+    """flock with a deadline. Returns False if the lock could not be taken."""
+    deadline = time.monotonic() + (LOCK_WAIT_SECONDS if wait else 0)
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.2)
+
+
+def collect(cfg: dict, force: bool = False) -> dict:
+    enabled = [pid for pid in PROVIDERS if cfg.get(pid, {}).get("enabled", True)]
+    paths.ensure_private_dir(paths.cache_dir())
+    lock_path = paths.cache_dir() / "fetch.lock"
+    # Serialise fetches so the extension, statusline and terminal don't all hit
+    # the APIs at once; latecomers get the fresh cache.
+    fd = os.open(lock_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        if not _acquire(fd, wait=False):
+            cached = _load_cache()
+            if not force and cached and [p["id"] for p in cached["providers"]] == enabled:
+                cached["from_cache"] = True
+                return cached
+            if not _acquire(fd, wait=True):
+                cached = _load_cache()
+                if cached:
+                    cached["from_cache"] = True
+                    return cached
+                return _unavailable(enabled, cfg, utcnow(), "another ai-credits fetch is still running")
+        return _collect_locked(cfg, force, enabled)
+    finally:
+        os.close(fd)  # also releases the flock
+
+
+def _collect_locked(cfg: dict, force: bool, enabled: list[str]) -> dict:
+    now = utcnow()
+    cached = _load_cache()
+    age = None
+    if cached:
+        gen = parse_iso(cached["generated_at"])
+        age = (now - gen).total_seconds() if gen else None
+    cached_ids = [p["id"] for p in (cached or {}).get("providers", [])]
+    if (not force and age is not None and 0 <= age < cfg["general"]["min_fetch_seconds"]
+            and cached_ids == enabled):
+        cached["from_cache"] = True
+        return cached
+
+    results = _fetch_all(enabled, cfg)
+    rows = history.record(results, cfg["general"]["history_days"])
+
+    # Offline resilience: keep showing recent good data if a fetch fails or the
+    # login expired (the expired note is kept so the login prompt still shows).
+    prev = {p["id"]: p for p in (cached or {}).get("providers", [])}
+    out = []
+    for res in results:
+        old = _restore_stale(res, prev.get(res.id), now)
+        stale = old is not None
+        if stale:
+            res = old
+        for w in res.windows:
+            reset = parse_iso(w.resets_at)
+            if stale and reset and reset <= now:
+                # This window has reset since we last saw it: the old number is
+                # meaningless now, so don't keep the bar red.
+                w.used_pct, w.pace = 0.0, None
+                continue
+            rate = history.recent_rate(rows, res.id, w.id, w.resets_at, w.used_pct)
+            pace.annotate(w, now, rate)
+        d = res.to_dict()
+        d["stale"] = stale
+        d["severity"] = severity(res.max_pct, cfg) if (res.status == "ok" or stale) else "unknown"
+        for w, wd in zip(res.windows, d["windows"]):
+            wd["severity"] = severity(w.used_pct, cfg)
+            wd["trend"] = history.sparkline(rows, res.id, w.id)
+        out.append(d)
+
+    snapshot = _snapshot(out, cfg, now)
+    paths.write_private(_cache_file(), json.dumps(snapshot))
+    return snapshot

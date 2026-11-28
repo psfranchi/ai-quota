@@ -1,0 +1,39 @@
+# Stack brief (`python-gnome`)
+
+## Identity
+
+- Stack name: `python-gnome`
+- Language / runtime: Python 3.11+ (stdlib only, `tomllib`), GJS ES modules for GNOME Shell 47–50
+- Framework: none. Python CLI plus a GNOME Shell extension (St / Clutter / PopupMenu)
+
+## Layout
+
+- CLI code: `src/ai_credits/` (providers in `src/ai_credits/providers/`), launcher `bin/ai-credits`
+- Extension: `extension/ai-credits@local/` (`extension.js`, `stylesheet.css`, `metadata.json`)
+- Tests: `tests/test_core.py`, fixtures in `tests/fixtures/` (fake data only)
+- Config: `~/.config/ai-credits/config.toml` (defaults in `src/ai_credits/config.py`). No `.env`.
+- Credentials read (never by agents): `~/.claude/.credentials.json`, `~/.codex/auth.json`
+
+## Canonical commands
+
+Prefer the `stack-commands` skill. Summary:
+
+| Action | Command |
+|--------|---------|
+| Test | `python3 -m unittest discover -s tests -v` |
+| Lint / syntax | `python3 -m compileall -q src tests && node --check <copy of extension.js as .mjs> && shellcheck install.sh uninstall.sh` |
+| Run | `./bin/ai-credits [status\|json\|line\|waybar\|statusline\|doctor\|history] [--force]` |
+| Build / install | `./install.sh` (user-local symlinks; Wayland needs a re-login for extension changes) |
+
+## Conventions
+
+- Preferred: one module per provider with a pure `parse()` plus `fetch(cfg) -> ProviderResult`. Every parse change gets a fixture and a test.
+- Banned: third-party packages (pip/npm); network or credential access in `extension.js`; writing or refreshing token files; new hosts without an `http.ALLOWED_HOSTS` entry.
+- Testing: unit tests must not hit the network. Mock providers and use temp XDG dirs (see `CollectTests`). The extension can't be unit-tested; verify via `journalctl` after re-login.
+- Security rules in `CLAUDE.md` are non-negotiable; the `security` agent checks them.
+
+## Wire-up
+
+1. Root `AGENTS.md` Stack section points here
+2. `skills/stack-commands/` copied to `.agents/skills/stack-commands/`
+3. `python3 scripts/agentic_sync.py` renders the rest

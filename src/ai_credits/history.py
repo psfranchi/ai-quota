@@ -1,0 +1,130 @@
+"""Local usage history (JSON lines). Contains only percentages and timestamps."""
+
+from __future__ import annotations
+
+import json
+import os
+from datetime import timedelta
+
+from . import paths
+from .model import ProviderResult, iso, parse_iso, round_minute, utcnow
+
+SPARK = "▁▂▃▄▅▆▇█"
+
+
+def _file():
+    return paths.state_dir() / "history.jsonl"
+
+
+def load() -> list[dict]:
+    try:
+        lines = _file().read_text().splitlines()
+    except OSError:
+        return []
+    out = []
+    for line in lines:
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(r, dict) and isinstance(r.get("u"), (int, float)):
+            out.append(r)
+    return out
+
+
+def _row_time(line: str):
+    try:
+        r = json.loads(line)
+        return parse_iso(r.get("t")) if isinstance(r, dict) else None
+    except ValueError:
+        return None
+
+
+def _append(rows: list[dict]) -> None:
+    paths.ensure_private_dir(_file().parent)
+    fd = os.open(_file(), os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "a") as f:
+        f.write("".join(json.dumps(r, separators=(",", ":")) + "\n" for r in rows))
+
+
+def record(results: list[ProviderResult], keep_days: int) -> list[dict]:
+    """Append this fetch's percentages; prune rows older than keep_days only
+    when the oldest row has actually expired (avoids rewriting every time)."""
+    now = utcnow()
+    cutoff = now - timedelta(days=keep_days)
+    new = []
+    for res in results:
+        if res.status != "ok" or not res.fetched_at:
+            continue
+        for w in res.windows:
+            new.append({"t": res.fetched_at, "p": res.id, "w": w.id, "u": w.used_pct, "r": w.resets_at})
+    rows = load()
+    first = _row_time(_first_line())
+    if first is not None and first < cutoff:
+        rows = [r for r in rows if (parse_iso(r.get("t")) or now) >= cutoff] + new
+        paths.write_private(_file(), "".join(json.dumps(r, separators=(",", ":")) + "\n" for r in rows))
+    elif new:
+        _append(new)
+        rows += new
+    return rows
+
+
+def _first_line() -> str:
+    try:
+        with open(_file()) as f:
+            return f.readline()
+    except OSError:
+        return ""
+
+
+def series(rows: list[dict], provider: str, window: str, hours: float) -> list[tuple]:
+    since = utcnow() - timedelta(hours=hours)
+    pts = []
+    for r in rows:
+        if r.get("p") == provider and r.get("w") == window:
+            t = parse_iso(r.get("t"))
+            if t and t >= since:
+                pts.append((t, float(r["u"]), r.get("r")))
+    pts.sort(key=lambda p: p[0])
+    return pts
+
+
+def _same_reset(a: str | None, b: str | None) -> bool:
+    # Rows written before resets_at was rounded may carry second-level jitter.
+    return iso(round_minute(parse_iso(a))) == iso(round_minute(parse_iso(b)))
+
+
+def recent_rate(rows: list[dict], provider: str, window: str, resets_at: str | None, used: float) -> float | None:
+    """Percent per hour over roughly the last hour, within the same window instance."""
+    now = utcnow()
+    pts = [p for p in series(rows, provider, window, 2) if _same_reset(p[2], resets_at)]
+    old = [p for p in pts if now - p[0] >= timedelta(minutes=20)]
+    if not old:
+        return None
+    target = now - timedelta(hours=1)
+    t0, u0, _ = min(old, key=lambda p: abs((p[0] - target).total_seconds()))
+    hours = (now - t0).total_seconds() / 3600
+    return max(0.0, (used - u0) / hours) if hours > 0 else None
+
+
+def sparkline(rows: list[dict], provider: str, window: str, hours: float = 24, buckets: int = 24) -> str:
+    buckets = max(1, int(buckets))
+    if hours <= 0:
+        return ""
+    pts = series(rows, provider, window, hours)
+    if len(pts) < 2:
+        return ""
+    start = utcnow() - timedelta(hours=hours)
+    vals: list[float | None] = [None] * buckets
+    for t, u, _ in pts:
+        i = min(buckets - 1, int((t - start).total_seconds() / (hours * 3600) * buckets))
+        vals[i] = u if vals[i] is None else max(vals[i], u)
+    out, last = [], None
+    for v in vals:
+        if v is None:
+            out.append(" " if last is None else SPARK[min(7, int(last / 100 * 7.999))])
+        else:
+            last = v
+            out.append(SPARK[min(7, int(v / 100 * 7.999))])
+    return "".join(out).rstrip()
+

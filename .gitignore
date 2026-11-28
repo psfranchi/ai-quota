@@ -1,0 +1,5 @@
+__pycache__/
+*.pyc
+*.zip
+.claude/settings.local.json
+.agentic/

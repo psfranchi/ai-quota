@@ -1,0 +1,172 @@
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import sys
+import urllib.parse
+from pathlib import Path
+
+from . import __version__, config, core, creds, history, http, paths, render
+from .providers import PROVIDERS
+
+
+PACKAGE_ROOT = Path(__file__).resolve().parents[2]  # checkout or pinned copy
+INSTALL_BASE = Path.home() / ".local/share/ai-credits"
+PROXY_VARS = ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy")
+CA_VARS = ("SSL_CERT_FILE", "SSL_CERT_DIR")
+
+
+def installed_revision() -> str:
+    """The git revision install.sh wrote next to this copy, if any."""
+    try:
+        rev = (PACKAGE_ROOT / "REVISION").read_text().strip()
+    except OSError:
+        return "dev (working tree)"
+    return render.clean(rev)[:40] or "unknown"
+
+
+def install_mode() -> str:
+    link = Path.home() / ".local/bin/ai-credits"
+    if not link.exists():
+        return "not installed (~/.local/bin/ai-credits missing)"
+    target = link.resolve()
+    if target.is_relative_to(INSTALL_BASE.resolve()):
+        return f"pinned copy ({target.parents[1]})"
+    return f"dev: symlink to working tree ({target.parents[1]})"
+
+
+def proxy_warnings() -> list[str]:
+    """Active proxy / CA overrides, with any user:password stripped."""
+    out = []
+    for var in PROXY_VARS:
+        value = os.environ.get(var)
+        if value:
+            parts = urllib.parse.urlsplit(value if "://" in value else f"//{value}")
+            host = parts.hostname or "?"
+            try:
+                port = f":{parts.port}" if parts.port else ""
+            except ValueError:
+                port = ""
+            out.append(f"{var} is set: traffic goes through proxy {render.clean(host)}{port}")
+    for var in CA_VARS:
+        if os.environ.get(var):
+            out.append(f"{var} is set: TLS trusts a custom CA bundle")
+    return out
+
+
+def cmd_doctor(cfg: dict) -> int:
+    """Show exactly what this tool reads, writes and contacts."""
+    print(f"ai-credits {__version__}")
+    print(f"Revision: {installed_revision()}")
+    print(f"Install mode: {install_mode()}\n")
+    print("Network: only these hosts are contacted (directly, or through your configured proxy;"
+          " https, no redirects):")
+    for h in sorted(http.ALLOWED_HOSTS):
+        print(f"  - {h}")
+    for warning in proxy_warnings():
+        print(f"      ⚠ {warning}")
+    print("\nCredentials (opened read-only, never modified, never copied):")
+    ok = True
+    for pid, mod in PROVIDERS.items():
+        pc = cfg.get(pid, {})
+        p = Path(pc.get("credentials", mod.DEFAULT_CREDENTIALS)).expanduser()
+        state = "disabled" if not pc.get("enabled", True) else ("found" if p.exists() else "missing")
+        print(f"  - {mod.NAME:<7} {p}  [{state}]")
+        for prob in creds.permission_problems(p):
+            ok = False
+            print(f"      ⚠ {prob}")
+    print("\nFiles written (mode 600, dirs 700; no tokens, only percentages/timestamps):")
+    print(f"  - config   {config.path()}")
+    print(f"  - cache    {paths.cache_dir()}")
+    print(f"  - history  {paths.state_dir() / 'history.jsonl'}")
+    for d in (paths.cache_dir(), paths.state_dir()):
+        if d.exists() and (d.stat().st_mode & 0o077):
+            ok = False
+            print(f"      ⚠ {d} is accessible by others")
+    ext = Path.home() / ".local/share/gnome-shell/extensions/ai-credits@local"
+    print(f"\nGNOME extension: {'installed' if ext.exists() else 'not installed'} ({ext})")
+    print(f"CLI on PATH: {shutil.which('ai-credits') or 'no'}")
+    print("\n" + ("All checks passed." if ok else "Some checks need attention."))
+    return 0 if ok else 1
+
+
+def cmd_history(args) -> int:
+    rows = history.load()
+    for pid in PROVIDERS:
+        wids = sorted({r["w"] for r in rows if r.get("p") == pid})
+        for wid in wids:
+            pts = history.series(rows, pid, wid, args.hours)
+            if not pts:
+                continue
+            spark = history.sparkline(rows, pid, wid, args.hours, buckets=max(1, min(60, int(args.hours))))
+            print(f"{pid:<7} {wid:<14} now {pts[-1][1]:5.1f}%  peak {max(p[1] for p in pts):5.1f}%  {spark}")
+    return 0
+
+
+def _positive_hours(v: str) -> float:
+    try:
+        h = float(v)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a number: {v!r}") from None
+    if not h > 0 or h > 24 * 366:
+        raise argparse.ArgumentTypeError("must be greater than 0")
+    return h
+
+
+def main(argv: list[str] | None = None) -> int:
+    os.umask(0o077)
+    # --force is accepted before or after the subcommand. The subcommand copy
+    # uses SUPPRESS so it doesn't overwrite a value given before it.
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("-f", "--force", action="store_true", default=argparse.SUPPRESS,
+                        help="bypass the cache and fetch now")
+    ap = argparse.ArgumentParser(prog="ai-credits", description="Show Claude / Codex plan usage.")
+    ap.add_argument("--version", action="version", version=__version__)
+    ap.add_argument("-f", "--force", action="store_true", help="bypass the cache and fetch now")
+    sub = ap.add_subparsers(dest="cmd")
+    sub.add_parser("status", parents=[common], help="pretty terminal view (default)")
+    sub.add_parser("json", parents=[common], help="full JSON snapshot (used by the GNOME extension)")
+    sub.add_parser("line", parents=[common], help="one line, for tmux / scripts")
+    sub.add_parser("waybar", parents=[common], help="waybar custom-module JSON")
+    sub.add_parser("statusline", parents=[common], help="Claude Code statusLine output")
+    sub.add_parser("doctor", help="security & setup self-check")
+    h = sub.add_parser("history", help="usage trends from local history")
+    h.add_argument("--hours", type=_positive_hours, default=24)
+    sub.add_parser("init-config", help=f"write default config to {config.path()}")
+    args = ap.parse_args(argv)
+
+    if args.cmd == "init-config":
+        print(("created " if config.init() else "already exists: ") + str(config.path()))
+        return 0
+    try:
+        cfg = config.load()
+    except Exception as e:
+        print(f"config error in {config.path()}: {e}", file=sys.stderr)
+        return 2
+    if args.cmd == "doctor":
+        return cmd_doctor(cfg)
+    if args.cmd == "history":
+        return cmd_history(args)
+    if args.cmd == "statusline" and not sys.stdin.isatty():
+        sys.stdin.read()  # Claude Code pipes session JSON; we don't need it
+
+    snap = core.collect(cfg, force=args.force)
+    fmt = args.cmd or "status"
+    if fmt == "json":
+        print(json.dumps(snap, indent=1))
+    elif fmt == "line":
+        print(render.line(snap))
+    elif fmt == "waybar":
+        print(render.waybar(snap))
+    elif fmt == "statusline":
+        print(render.statusline(snap))
+    else:
+        print(render.pretty(snap))
+    # Bars (waybar, statusline) must always render, so they exit 0. The
+    # scriptable formats signal "no usable data" with exit 1.
+    if fmt in ("waybar", "statusline"):
+        return 0
+    usable = any(p["status"] == "ok" or p.get("stale") for p in snap["providers"])
+    return 0 if usable else 1

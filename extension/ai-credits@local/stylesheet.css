@@ -1,0 +1,21 @@
+.aic-label { font-weight: bold; }
+.aic-normal   { color: #8ff0a4; }
+.aic-warning  { color: #f9c440; }
+.aic-critical { color: #ff7b72; }
+.aic-unknown  { color: #9a9996; }
+
+.aic-provider { font-weight: bold; font-size: 1.05em; }
+.aic-plan     { color: #9a9996; padding-left: 6px; }
+.aic-row      { spacing: 10px; min-width: 380px; }
+.aic-wlabel   { min-width: 70px; }
+.aic-pct      { min-width: 48px; text-align: right; font-feature-settings: "tnum"; }
+.aic-reset    { color: #c0bfbc; }
+.aic-sub      { color: #9a9996; font-size: 0.9em; padding-left: 80px; }
+.aic-alert    { color: #f9c440; font-size: 0.9em; padding-left: 80px; }
+.aic-error    { color: #ff7b72; }
+
+.aic-bar      { width: 140px; height: 8px; border-radius: 4px; background-color: rgba(255,255,255,0.12); }
+.aic-fill     { height: 8px; border-radius: 4px; }
+.aic-fill.aic-normal   { background-color: #57e389; }
+.aic-fill.aic-warning  { background-color: #f6d32d; }
+.aic-fill.aic-critical { background-color: #ed333b; }

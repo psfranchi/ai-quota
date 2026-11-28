@@ -1,0 +1,10 @@
+#!/usr/bin/env python3
+# Launcher: runs the package straight from this checkout (no pip install, no deps).
+import os
+import sys
+
+src = os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "src")
+sys.path.insert(0, os.path.abspath(src))
+from ai_credits.cli import main  # noqa: E402
+
+sys.exit(main())

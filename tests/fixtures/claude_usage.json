@@ -1,0 +1,9 @@
+{
+  "five_hour": {"utilization": 42.0, "resets_at": "2030-01-01T05:00:00+00:00"},
+  "seven_day": {"utilization": 61.0, "resets_at": "2030-01-05T10:00:00+00:00"},
+  "seven_day_opus": {"utilization": 12.5, "resets_at": "2030-01-05T10:00:00+00:00"},
+  "seven_day_sonnet": null,
+  "seven_day_new_model": {"utilization": 3.0, "resets_at": "2030-01-05T10:00:00+00:00"},
+  "extra_usage": {"is_enabled": true, "monthly_limit": 5000, "used_credits": 1234, "currency": "USD", "decimal_places": 2, "utilization": 24.7},
+  "limits": [{"kind": "session", "percent": 42}]
+}
