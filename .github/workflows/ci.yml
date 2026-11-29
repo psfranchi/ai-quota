@@ -1,0 +1,26 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unit tests
+        run: python3 -m unittest discover -s tests -v
+      - name: Compile
+        run: python3 -m compileall -q src tests
+      - name: Shellcheck
+        run: shellcheck install.sh uninstall.sh
+      - name: Extension syntax
+        run: |
+          cp extension/ai-credits@local/extension.js "$RUNNER_TEMP/extension.mjs"
+          node --check "$RUNNER_TEMP/extension.mjs"
+      - name: Agent config in sync
+        run: python3 scripts/agentic_sync.py --check

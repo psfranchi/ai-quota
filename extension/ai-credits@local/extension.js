@@ -81,7 +81,7 @@ function paceText(p) {
     switch (p.status) {
     case 'exhausted': return ['Limit reached', true];
     case 'will_run_out': return [`⚠ On pace to run out at ${clock(p.eta_full)}`, true];
-    case 'high': return [`Burning fast — ~${Math.round(p.projected_pct)}% by reset`, true];
+    case 'high': return [`Tight: ~${Math.round(p.projected_pct)}% by reset`, true];
     default:
         if (p.projected_pct !== null && p.projected_pct !== undefined)
             return [`Pace OK — ~${Math.round(p.projected_pct)}% by reset`, false];
@@ -430,8 +430,8 @@ class Indicator extends PanelMenu.Button {
         const pt = paceText(w.pace);
         if (pt)
             col.add_child(new St.Label({text: pt[0], style_class: pt[1] ? 'aic-alert' : 'aic-sub'}));
-        if (w.trend)
-            col.add_child(new St.Label({text: `24h  ${w.trend}`, style_class: 'aic-sub'}));
+        if (w.trend_text)
+            col.add_child(new St.Label({text: `24h  ${w.trend_text}`, style_class: 'aic-sub'}));
 
         it.add_child(col);
         this.menu.addMenuItem(it);

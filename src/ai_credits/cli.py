@@ -27,6 +27,13 @@ def installed_revision() -> str:
     return render.clean(rev)[:40] or "unknown"
 
 
+def version_string() -> str:
+    """`ai-credits X.Y.Z (rev <12 hex>)` for a pinned copy, `(dev)` otherwise."""
+    rev = installed_revision()
+    tag = "dev" if rev.startswith("dev") else f"rev {rev[:12]}"
+    return f"ai-credits {__version__} ({tag})"
+
+
 def install_mode() -> str:
     link = Path.home() / ".local/bin/ai-credits"
     if not link.exists():
@@ -123,7 +130,7 @@ def main(argv: list[str] | None = None) -> int:
     common.add_argument("-f", "--force", action="store_true", default=argparse.SUPPRESS,
                         help="bypass the cache and fetch now")
     ap = argparse.ArgumentParser(prog="ai-credits", description="Show Claude / Codex plan usage.")
-    ap.add_argument("--version", action="version", version=__version__)
+    ap.add_argument("--version", action="version", version=version_string())
     ap.add_argument("-f", "--force", action="store_true", help="bypass the cache and fetch now")
     sub = ap.add_subparsers(dest="cmd")
     sub.add_parser("status", parents=[common], help="pretty terminal view (default)")

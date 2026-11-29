@@ -23,7 +23,7 @@ Prefer the `stack-commands` skill. Summary:
 | Test | `python3 -m unittest discover -s tests -v` |
 | Lint / syntax | `python3 -m compileall -q src tests && node --check <copy of extension.js as .mjs> && shellcheck install.sh uninstall.sh` |
 | Run | `./bin/ai-credits [status\|json\|line\|waybar\|statusline\|doctor\|history] [--force]` |
-| Build / install | `./install.sh` (user-local symlinks; Wayland needs a re-login for extension changes) |
+| Build / install | `./install.sh` (pinned copy of committed HEAD; `--dev` = live symlinks; Wayland needs a re-login for extension changes) |
 
 ## Conventions
 

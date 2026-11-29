@@ -107,6 +107,29 @@ def recent_rate(rows: list[dict], provider: str, window: str, resets_at: str | N
     return max(0.0, (used - u0) / hours) if hours > 0 else None
 
 
+def trend_text(rows: list[dict], provider: str, window: str, resets_at: str | None,
+               window_seconds: int | None = None, hours: float = 24) -> str | None:
+    """Readable change over the last `hours`, within the current window instance:
+    "+5% since reset", "+12% in 24h", "+3% since 14:05" or "no change"."""
+    now = utcnow()
+    since = now - timedelta(hours=hours)
+    allpts = series(rows, provider, window, hours)
+    pts = [p for p in allpts if _same_reset(p[2], resets_at)]
+    if len(pts) < 2:
+        return None
+    delta = int(round(pts[-1][1] - pts[0][1]))
+    change = "no change" if delta == 0 else f"{delta:+d}%"
+    reset = parse_iso(resets_at)
+    started_recently = bool(reset and window_seconds
+                            and reset - timedelta(seconds=window_seconds) >= since)
+    reset_seen = any(not _same_reset(p[2], resets_at) for p in allpts if p[0] < pts[0][0])
+    if started_recently or reset_seen:
+        return change if delta == 0 else f"{change} since reset"
+    if now - pts[0][0] >= timedelta(hours=hours - 0.5):
+        return change if delta == 0 else f"{change} in {hours:g}h"
+    return change if delta == 0 else f"{change} since {pts[0][0].astimezone().strftime('%H:%M')}"
+
+
 def sparkline(rows: list[dict], provider: str, window: str, hours: float = 24, buckets: int = 24) -> str:
     buckets = max(1, int(buckets))
     if hours <= 0:

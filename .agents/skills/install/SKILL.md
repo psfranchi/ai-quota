@@ -4,9 +4,13 @@ description: Install, reinstall or debug the ai-credits CLI and GNOME extension 
 ---
 
 1. `python3 -m unittest discover -s tests` — must pass first.
-2. `./install.sh` — symlinks `~/.local/bin/ai-credits` and the extension dir; pre-enables it.
+2. `./install.sh` — pinned copy of committed HEAD in `~/.local/share/ai-credits/<rev>/`
+   (refuses uncommitted `bin/`/`src/`/`extension/`; keeps current + 2 older copies), links
+   `~/.local/bin/ai-credits` and the extension dir to it; pre-enables it.
+   `./install.sh --dev` = live symlinks to the working tree (every edit runs immediately).
 3. Wayland: GNOME only discovers new extensions at login → the user must log out/in once.
-   Later edits to `extension.js` also need a re-login; Python edits apply immediately.
+   Later `extension.js` changes also need a re-login. Pinned: Python changes need commit +
+   `./install.sh`; `--dev`: they apply immediately.
 4. Verify: `gnome-extensions info ai-credits@local` (State: ACTIVE) and `ai-credits doctor`.
 5. Debug: `journalctl --user -b -o cat /usr/bin/gnome-shell | grep -iE 'ai-credits|JS ERROR'`.
 6. Nested test shell (needs `sudo apt install mutter-dev-bin`):

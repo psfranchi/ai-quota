@@ -8,8 +8,11 @@
 #   ~/.local/bin/ai-credits                                -> <copy>/bin/ai-credits
 #   ~/.local/share/gnome-shell/extensions/ai-credits@local -> <copy>/extension/ai-credits@local
 #
+# Old pinned copies are pruned: the current revision plus the 2 most recent
+# others are kept. Only <12 hex> directories are removed; backup-* never are.
+#
 # --dev: link straight to this working tree instead (old behaviour). Any edit
-# here then runs immediately with access to your credentials.
+# here then runs immediately with access to your credentials. Never prunes.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 UUID="ai-credits@local"
@@ -17,6 +20,7 @@ EXT_DIR="$HOME/.local/share/gnome-shell/extensions"
 BIN_DIR="$HOME/.local/bin"
 SHARE="$HOME/.local/share/ai-credits"
 PATHS=(bin src extension)
+KEEP_OTHER_COPIES=2
 
 MODE=pinned
 case "${1:-}" in
@@ -63,9 +67,25 @@ link() {
   ln -sfn -- "$target" "$path"
 }
 
+# Remove pinned copies other than $REV, keeping the KEEP_OTHER_COPIES newest.
+# Only directories named exactly 12 hex characters are candidates.
+prune_old_copies() {
+  local old name
+  old="$(find "$SHARE" -mindepth 1 -maxdepth 1 -type d -regextype posix-extended \
+           -regex '.*/[0-9a-f]{12}' ! -name "$REV" -printf '%T@ %f\n' \
+         | sort -rn | tail -n +$((KEEP_OTHER_COPIES + 1)) | cut -d' ' -f2)"
+  for name in $old; do
+    rm -rf -- "${SHARE:?}/$name"
+    echo "Removed old copy $SHARE/$name"
+  done
+}
+
 mkdir -p -- "$BIN_DIR" "$EXT_DIR"
 link "$SRC/bin/ai-credits" "$BIN_DIR/ai-credits"
 link "$SRC/extension/$UUID" "$EXT_DIR/$UUID"
+if [ "$MODE" = pinned ]; then
+  prune_old_copies
+fi
 "$SRC/bin/ai-credits" init-config
 
 if command -v gnome-extensions >/dev/null && gnome-extensions info "$UUID" >/dev/null 2>&1; then

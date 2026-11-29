@@ -22,6 +22,14 @@ working tree runs with access to your credentials until you commit and reinstall
 development only). `./uninstall.sh` removes the links, the installed copies and the
 extension from GNOME's enabled list.
 
+## Upgrading
+```sh
+git pull && ./install.sh                 # new pinned copy; keeps the 2 previous ones
+git checkout v0.1.0 && ./install.sh      # roll back to a tagged release
+ai-credits --version                     # e.g. "ai-credits 0.2.0 (rev 1a2b3c4d5e6f)"
+```
+Wayland: log out and back in after an upgrade that changes the extension. See `CHANGELOG.md`.
+
 ## Commands
 | command | output |
 |---|---|
@@ -57,10 +65,13 @@ to such use at any time; it is your account and your call.
 
 ## Features beyond the original
 - **Pace prediction:** "on pace to run out at 15:20", based on the window average and
-  your burn rate over the last hour.
+  your burn rate over the last hour. "Tight: ~92% by reset" warns earlier, from
+  `pace_warn_pct` (default 85). No prediction in the first 30 min of a window (3% of it for
+  weekly) unless you have already used 20% or more.
 - **Notifications** when usage crosses 75/90/100% (configurable), when your pace predicts
   you'll run out, and when a critical window resets.
-- **24h sparkline** per window, from local history.
+- **24h trend** per window, from local history: "+5% since reset", "+12% in 24h",
+  "+3% since 14:05" or "no change" (the terminal also shows a sparkline).
 - **Offline resilience:** shows the last good data, marked stale, for up to 24 h.
 - **Shared cache with a lock:** the extension, the statusline and the terminal never hammer the APIs.
 - **One backend, many frontends:** GNOME, waybar, tmux and the Claude Code statusline.
@@ -68,3 +79,6 @@ to such use at any time; it is your account and your call.
 - **Copy summary** and **Open usage page** in the panel menu.
 
 Config: `~/.config/ai-credits/config.toml` (created by `install.sh`).
+
+## License
+MIT, see [LICENSE](LICENSE).

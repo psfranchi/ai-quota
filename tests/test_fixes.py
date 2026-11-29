@@ -267,6 +267,63 @@ class HistoryTests(TempHome):
         self.assertEqual(len(history.sparkline(rows, "claude", "session", 0.5, 1)), 1)
         self.assertEqual(history.sparkline(rows, "claude", "session", 0, 5), "")
 
+    # trend_text: same window instance only, within the last 24h.
+    def test_trend_since_reset_uses_new_instance_only(self):
+        rows = self.rows((10 * 60, 80), (6 * 60, 95), reset="2030-01-01T00:00:00+00:00")
+        rows += self.rows((4 * 60, 2), (60, 7))
+        self.assertEqual(history.trend_text(rows, "claude", "session", self.R), "+5% since reset")
+
+    def test_trend_since_reset_when_instance_started_within_24h(self):
+        rows = self.rows((3 * 60, 1), (10, 13))
+        reset = iso(utcnow() + timedelta(hours=2))
+        rows = [dict(r, r=reset) for r in rows]
+        self.assertEqual(history.trend_text(rows, "claude", "session", reset, 18000), "+12% since reset")
+
+    def test_trend_in_24h_with_full_history(self):
+        reset = iso(round_minute(utcnow() + timedelta(days=3)))  # weekly instance began 4 days ago
+        rows = self.rows((int(23.75 * 60), 10), (12 * 60, 15), (5, 22), reset=reset)
+        self.assertEqual(history.trend_text(rows, "claude", "session", reset, 7 * 86400), "+12% in 24h")
+
+    def test_trend_since_clock_with_short_history(self):
+        rows = self.rows((5 * 60, 10), (5, 13))
+        first = history.series(rows, "claude", "session", 24)[0][0]
+        want = f"+3% since {first.astimezone().strftime('%H:%M')}"
+        self.assertEqual(history.trend_text(rows, "claude", "session", self.R), want)
+
+    def test_trend_no_change_and_too_few_points(self):
+        self.assertEqual(history.trend_text(self.rows((120, 4), (5, 4.2)), "claude", "session", self.R),
+                         "no change")
+        self.assertIsNone(history.trend_text(self.rows((5, 4)), "claude", "session", self.R))
+        self.assertIsNone(history.trend_text([], "claude", "session", self.R))
+        old = self.rows((30 * 60, 1), (25 * 60, 9))  # older than 24h
+        self.assertIsNone(history.trend_text(old, "claude", "session", self.R))
+
+    def test_trend_matches_unrounded_old_resets(self):
+        rows = self.rows((3 * 60, 10), reset="2030-01-01T05:00:20.512+00:00") + self.rows((5, 16))
+        self.assertEqual(history.trend_text(rows, "claude", "session", self.R)[:3], "+6%")
+        self.assertNotIn("reset", history.trend_text(rows, "claude", "session", self.R))
+
+
+class TrendSnapshotTests(TempHome):
+    def test_collect_adds_trend_text(self):
+        reset = iso(round_minute(utcnow() + timedelta(hours=2)))  # fixed: no minute-boundary flake
+
+        def provider(pct):
+            def fetch(_cfg):
+                r = ProviderResult(id="claude", name="Claude", fetched_at=iso(utcnow()))
+                r.windows = [Window(id="session", label="5h", used_pct=pct, resets_at=reset, window_seconds=18000)]
+                return r
+            return mock.Mock(fetch=fetch, NAME="Claude")
+
+        for pct in (10, 14):
+            with mock.patch.dict(core.PROVIDERS, {"claude": provider(pct)}, clear=True):
+                snap = core.collect(config.load(), force=True)
+        w = snap["providers"][0]["windows"][0]
+        self.assertIn("trend", w)
+        self.assertEqual(snap["version"], core.SCHEMA_VERSION)
+        self.assertEqual(w["trend_text"], "+4% since reset")
+        self.assertIn("24h +4% since reset", render.pretty(snap, color=False))
+
 
 class PaceEdgeTests(unittest.TestCase):
     now = datetime(2030, 1, 1, 12, 0, tzinfo=timezone.utc)
@@ -294,15 +351,71 @@ class PaceEdgeTests(unittest.TestCase):
         self.assertEqual(p["status"], "ok")
         self.assertIsNone(p["projected_pct"])
 
-    def test_high_ratio_projects_past_limit(self):
-        # projected = used * window / elapsed = 100 * ratio, so any ratio > 1.2
-        # already projects past 100% and is reported as will_run_out; the
-        # "high" branch in pace.analyze is unreachable today (see report).
-        p = pace.analyze(30, self.at(hours=3), 18000, self.now)  # ratio 0.75
+    # 5h window, 3h elapsed: projected = used * 5 / 3 when the average rate wins.
+    def test_tight_projection_is_high(self):
+        p = pace.analyze(54, self.at(hours=2), 18000, self.now)
+        self.assertAlmostEqual(p["projected_pct"], 90.0)
+        self.assertEqual(p["status"], "high")
+        self.assertIsNone(p["eta_full"])
+        self.assertEqual(render.pace_text(p), "Tight: ~90% by reset")
+
+    def test_low_projection_is_ok(self):
+        p = pace.analyze(30, self.at(hours=2), 18000, self.now)
+        self.assertAlmostEqual(p["projected_pct"], 50.0)
         self.assertEqual(p["status"], "ok")
-        p = pace.analyze(50, self.at(hours=3), 18000, self.now)  # ratio 1.25
+
+    def test_over_limit_projection_runs_out(self):
+        p = pace.analyze(72, self.at(hours=2), 18000, self.now)
+        self.assertAlmostEqual(p["projected_pct"], 120.0)
         self.assertEqual(p["status"], "will_run_out")
-        self.assertAlmostEqual(p["projected_pct"], 125.0)
+        self.assertIsNotNone(p["eta_full"])
+
+    # Early-window gate: no projection before max(30 min, 3% of window) unless used >= 20%.
+    def test_early_low_usage_has_no_projection(self):
+        p = pace.analyze(1, self.at(hours=4, minutes=49), 18000, self.now)  # 11 min in
+        self.assertEqual(p["status"], "ok")
+        self.assertIsNone(p["projected_pct"])
+        self.assertFalse(render.pace_text(p))
+
+    def test_early_fast_burn_still_runs_out(self):
+        p = pace.analyze(40, self.at(hours=4, minutes=40), 18000, self.now)  # 20 min in
+        self.assertEqual(p["status"], "will_run_out")
+        self.assertIsNotNone(p["eta_full"])
+
+    def test_projection_after_gate(self):
+        p = pace.analyze(5, self.at(hours=4, minutes=15), 18000, self.now)  # 45 min in
+        self.assertAlmostEqual(p["projected_pct"], 33.3, places=1)
+        self.assertEqual(p["status"], "ok")
+
+    def test_weekly_gate_is_three_percent(self):
+        week = 7 * 86400
+        self.assertIsNone(pace.analyze(5, self.at(seconds=week - 4 * 3600), week, self.now)["projected_pct"])
+        self.assertIsNotNone(pace.analyze(5, self.at(seconds=week - 6 * 3600), week, self.now)["projected_pct"])
+
+    def test_custom_warn_pct(self):
+        self.assertEqual(pace.analyze(54, self.at(hours=2), 18000, self.now, warn_pct=95)["status"], "ok")
+        self.assertEqual(pace.analyze(30, self.at(hours=2), 18000, self.now, warn_pct=50)["status"], "high")
+
+
+class PaceConfigTests(TempHome):
+    def test_pace_warn_pct_from_config(self):
+        self.assertEqual(config.load()["general"]["pace_warn_pct"], 85)
+        paths.ensure_private_dir(paths.config_dir())
+        config.path().write_text("[general]\npace_warn_pct = 95\n")
+        self.assertEqual(config.load()["general"]["pace_warn_pct"], 95)
+        config.path().write_text("[general]\npace_warn_pct = 150\n")
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(config.load()["general"]["pace_warn_pct"], 85)
+
+    def test_collect_uses_configured_warn_pct(self):
+        paths.ensure_private_dir(paths.config_dir())
+        config.path().write_text("[general]\npace_warn_pct = 95\n")
+        cfg = config.load()
+        with mock.patch.object(core.pace, "annotate") as annotate, \
+                mock.patch.dict(core.PROVIDERS, {"claude": fake_provider("claude")}, clear=True):
+            core.collect(cfg, force=True)
+        self.assertTrue(annotate.called)
+        self.assertEqual(annotate.call_args.args[3], 95)
 
 
 class ClaudeParseTests(unittest.TestCase):

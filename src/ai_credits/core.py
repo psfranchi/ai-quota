@@ -202,13 +202,14 @@ def _collect_locked(cfg: dict, force: bool, enabled: list[str]) -> dict:
                 w.used_pct, w.pace = 0.0, None
                 continue
             rate = history.recent_rate(rows, res.id, w.id, w.resets_at, w.used_pct)
-            pace.annotate(w, now, rate)
+            pace.annotate(w, now, rate, cfg["general"]["pace_warn_pct"])
         d = res.to_dict()
         d["stale"] = stale
         d["severity"] = severity(res.max_pct, cfg) if (res.status == "ok" or stale) else "unknown"
         for w, wd in zip(res.windows, d["windows"]):
             wd["severity"] = severity(w.used_pct, cfg)
             wd["trend"] = history.sparkline(rows, res.id, w.id)
+            wd["trend_text"] = history.trend_text(rows, res.id, w.id, w.resets_at, w.window_seconds)
         out.append(d)
 
     snapshot = _snapshot(out, cfg, now)

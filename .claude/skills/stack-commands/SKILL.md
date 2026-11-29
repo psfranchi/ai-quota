@@ -36,7 +36,8 @@ shellcheck install.sh uninstall.sh
 ## Build / install
 
 ```bash
-./install.sh      # symlinks ~/.local/bin/ai-credits + GNOME extension; Wayland: re-login to load
+./install.sh        # pinned copy of committed HEAD, linked from ~/.local/bin + GNOME extensions; Wayland: re-login to load
+./install.sh --dev  # live symlinks to the working tree (every edit runs immediately)
 ./uninstall.sh
 ```
 

@@ -21,6 +21,8 @@ crit_pct = 90
 notify_pcts = [75, 90, 100]
 # Warn when the current burn rate would exhaust a window before it resets.
 pace_alerts = true
+# Show "Tight" when a window is projected to reach this % by reset (1-100).
+pace_warn_pct = 85
 # Days of local usage history to keep (used for trends and burn rate).
 history_days = 8
 
@@ -47,6 +49,7 @@ INT_BOUNDS = {
     "warn_pct": (0, 1000),
     "crit_pct": (0, 1000),
     "history_days": (1, 366),
+    "pace_warn_pct": (1, 100),
 }
 
 

@@ -67,7 +67,7 @@ def pace_text(p: dict | None) -> str:
     if st == "will_run_out":
         return f"⚠ on pace to run out at {local_time(p['eta_full'])}"
     if st == "high":
-        return f"burning fast (→{p['projected_pct']:.0f}% at reset)"
+        return f"Tight: ~{p['projected_pct']:.0f}% by reset"
     if p.get("projected_pct") is not None:
         return f"pace ok (→{p['projected_pct']:.0f}% at reset)"
     return ""
@@ -94,7 +94,8 @@ def pretty(snap: dict, color: bool | None = None) -> str:
             pct = f"{w['used_pct']:5.1f}%"
             reset = f"resets {local_time(w['resets_at'])} (in {countdown(w['resets_at'])})"
             lines.append(f"  {clean(w['label']):<10} {_c(bar(w['used_pct']), w.get('severity', 'unknown'), col)} {pct}  {reset}")
-            extra = "  ".join(x for x in (pace_text(w.get("pace")), w.get("trend") and f"24h {clean(w['trend'])}") if x)
+            trend = "  ".join(clean(x) for x in (w.get("trend_text"), w.get("trend")) if x)
+            extra = "  ".join(x for x in (pace_text(w.get("pace")), trend and f"24h {trend}") if x)
             if extra:
                 lines.append(f"  {'':<10} {extra}")
         ex = p.get("extras") or {}
