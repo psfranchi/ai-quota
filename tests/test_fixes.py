@@ -20,9 +20,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _guard  # noqa: E402,F401  (no real Keychain / osascript / network in tests)
 
-from ai_credits import cli, config, core, creds, history, http as aic_http, pace, paths, render  # noqa: E402
-from ai_credits.model import ProviderResult, Window, iso, round_minute, utcnow  # noqa: E402
-from ai_credits.providers import claude, codex  # noqa: E402
+from ai_quota import cli, config, core, creds, history, http as aic_http, pace, paths, render  # noqa: E402
+from ai_quota.model import ProviderResult, Window, iso, round_minute, utcnow  # noqa: E402
+from ai_quota.providers import claude, codex  # noqa: E402
 
 FIX = Path(__file__).parent / "fixtures"
 
@@ -710,7 +710,7 @@ class CredsAndPathsTests(TempHome):
 
     def test_relative_xdg_ignored(self):
         with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": "relative/cache"}):
-            self.assertEqual(paths.cache_dir(), Path.home() / ".cache" / "ai-credits")
+            self.assertEqual(paths.cache_dir(), Path.home() / ".cache" / "ai-quota")
 
     def test_symlinked_dir_refused(self):
         real = self.base / "real"

@@ -1,14 +1,14 @@
 @AGENTS.md
 @overlays/python-gnome/AGENTS.stack.md
 
-# ai-credits
+# ai-quota
 
 Shows Claude / Codex subscription usage (5h + weekly windows) in the GNOME top
 bar (45–51), the macOS menu bar (SwiftBar), terminal, tmux, waybar and the Claude Code statusline. Written as a
 self-owned, auditable replacement for third-party usage widgets.
 
 ## Architecture
-- `src/ai_credits/` — Python **stdlib only** CLI. The only code that touches credentials.
+- `src/ai_quota/` — Python **stdlib only** CLI. The only code that touches credentials.
   - `http.py` — host allowlist, https-only, redirects refused, TLS verified.
   - `creds.py` — read-only credential access (`O_NOFOLLOW`), never writes/refreshes tokens. macOS Keychain via `/usr/bin/security` only (`keychain:<service>`).
   - `providers/<name>.py` — one module per provider: `ID`, `NAME`, `DEFAULT_CREDENTIALS`, `parse()`, `fetch(cfg) -> ProviderResult`.
@@ -20,18 +20,18 @@ self-owned, auditable replacement for third-party usage widgets.
   - `report.py` — weekly report when a weekly window resets (`reports.jsonl`, append-only, 12 per provider); `last_report` in the snapshot.
   - `render.py` — `status` / `line` / `waybar` / `statusline` / `swiftbar` formats (SwiftBar text escaped via `_sb`).
   - `alerts.py` — port of the extension's `_handleAlerts` for macOS; delivers via `/usr/bin/osascript` argv.
-- `extension/ai-credits@local/` — GNOME Shell 45–51 ESM extension. Runs `ai-credits json`, renders it, sends notifications. **Must never read credentials or do network I/O.**
-  - `prefs.js` — preferences window (Adw/Gtk4). Only runs `ai-credits config get --json` / `config set` (argv, no shell); the CLI owns validation and writes `config.toml`. **Also must never read credentials or do network I/O.**
-- `macos/ai-credits.5m.sh` — SwiftBar plugin; only runs `~/.local/bin/ai-credits swiftbar`. **No network or credentials.** Keep its `# ai-credits-swiftbar-plugin` marker line (install/uninstall identify it by that).
-- `bin/ai-credits` — launcher that runs from this checkout (no pip install).
+- `extension/ai-quota@psfranchi.github.io/` — GNOME Shell 45–51 ESM extension. Runs `ai-quota json`, renders it, sends notifications. **Must never read credentials or do network I/O.**
+  - `prefs.js` — preferences window (Adw/Gtk4). Only runs `ai-quota config get --json` / `config set` (argv, no shell); the CLI owns validation and writes `config.toml`. **Also must never read credentials or do network I/O.**
+- `macos/ai-quota.5m.sh` — SwiftBar plugin; only runs `~/.local/bin/ai-quota swiftbar`. **No network or credentials.** Keep its `# ai-quota-swiftbar-plugin` marker line (install/uninstall identify it by that).
+- `bin/ai-quota` — launcher that runs from this checkout (no pip install).
 - `tests/compat/` — podman GNOME 45–51 matrix (`run.sh`, `Containerfile`, `check.sh`, stub CLI + fixtures; version map in `versions.sh`). Local only, not CI.
 
 ## Commands
 - Tests: `python3 -m unittest discover -s tests -v`
-- Run: `./bin/ai-credits [status|json|line|waybar|statusline|doctor|history|breakdown|report|config] [--force]`
-- JS syntax check: `cp extension/ai-credits@local/extension.js /tmp/x.mjs && node --check /tmp/x.mjs` (same for `prefs.js`)
+- Run: `./bin/ai-quota [status|json|line|waybar|statusline|doctor|history|breakdown|report|config] [--force]`
+- JS syntax check: `cp extension/ai-quota@psfranchi.github.io/extension.js /tmp/x.mjs && node --check /tmp/x.mjs` (same for `prefs.js`)
 - Install for user: `./install.sh` (pinned copy of committed HEAD; `--dev` symlinks the working tree; Wayland needs re-login to load the extension; macOS: skips GNOME, installs the SwiftBar plugin)
-- Extension logs: `journalctl --user -b -o cat /usr/bin/gnome-shell | grep -iE 'ai-credits|JS ERROR'`
+- Extension logs: `journalctl --user -b -o cat /usr/bin/gnome-shell | grep -iE 'ai-quota|JS ERROR'`
 
 ## Security rules (non-negotiable)
 1. No third-party dependencies (Python or JS). Stdlib / GNOME libs only.
@@ -48,4 +48,7 @@ self-owned, auditable replacement for third-party usage widgets.
 ## Conventions
 - Every provider change needs a fixture + parse test in `tests/test_core.py`.
 - Keep the JSON snapshot backwards-compatible (bump `core.SCHEMA_VERSION` if not); the extension depends on it.
+- Renamed from `ai-credits` in 0.6.1. The old name stays only in historical CHANGELOG entries, the one-time
+  data-folder move (`paths.migrate_legacy`, called first in `cli.main`), the old-install cleanup in
+  `install.sh` / `uninstall.sh`, and their tests.
 - Skills: `.claude/skills/add-provider` (new vendor), `.claude/skills/install` (install/debug).

@@ -11,9 +11,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _guard  # noqa: E402,F401  (no real Keychain / osascript / network in tests)
 
-from ai_credits import config, core, creds, http, pace, render  # noqa: E402
-from ai_credits.model import ProviderResult, Window, iso  # noqa: E402
-from ai_credits.providers import claude, codex  # noqa: E402
+from ai_quota import config, core, creds, http, pace, render  # noqa: E402
+from ai_quota.model import ProviderResult, Window, iso  # noqa: E402
+from ai_quota.providers import claude, codex  # noqa: E402
 
 FIX = Path(__file__).parent / "fixtures"
 
@@ -159,7 +159,7 @@ class CollectTests(TempHome):
             self.assertEqual(snap["severity"], "critical")
             self.assertEqual(snap["worst_pct"], 95)
             self.assertTrue(core.collect(cfg)["from_cache"])
-            cache = self.base / "cache" / "ai-credits" / "last.json"
+            cache = self.base / "cache" / "ai-quota" / "last.json"
             self.assertEqual(cache.stat().st_mode & 0o777, 0o600)
 
         # Network goes down: keep last good data, flagged stale.

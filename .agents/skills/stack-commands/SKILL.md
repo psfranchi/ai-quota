@@ -1,7 +1,7 @@
 ---
 name: stack-commands
 description: >-
-  Canonical test, lint, run and install commands for ai-credits (Python stdlib CLI + GNOME Shell extension).
+  Canonical test, lint, run and install commands for ai-quota (Python stdlib CLI + GNOME Shell extension).
   Use when running checks, verifying work, or when unsure which script to invoke.
 ---
 
@@ -19,9 +19,9 @@ python3 -m unittest discover -s tests -v
 
 ```bash
 python3 -m compileall -q src tests
-cp extension/ai-credits@local/extension.js /tmp/aic.mjs && node --check /tmp/aic.mjs
-cp extension/ai-credits@local/prefs.js /tmp/aic-prefs.mjs && node --check /tmp/aic-prefs.mjs
-shellcheck install.sh uninstall.sh macos/ai-credits.5m.sh tests/compat/*.sh
+cp extension/ai-quota@psfranchi.github.io/extension.js /tmp/aic.mjs && node --check /tmp/aic.mjs
+cp extension/ai-quota@psfranchi.github.io/prefs.js /tmp/aic-prefs.mjs && node --check /tmp/aic-prefs.mjs
+shellcheck install.sh uninstall.sh macos/ai-quota.5m.sh tests/compat/*.sh
 ```
 
 ## GNOME compatibility matrix (local, before a release)
@@ -34,12 +34,12 @@ tests/compat/run.sh 45 51       # chosen versions; map in tests/compat/versions.
 ## Run
 
 ```bash
-./bin/ai-credits --force        # live fetch, pretty output
-./bin/ai-credits json           # snapshot the extension consumes
-./bin/ai-credits doctor         # security self-check (hosts, credential perms, written files)
-./bin/ai-credits config get     # settings the preferences window can change
-./bin/ai-credits swiftbar       # macOS SwiftBar plugin output (alerts only sent on macOS)
-./bin/ai-credits notify         # macOS notifications (no-op elsewhere)
+./bin/ai-quota --force        # live fetch, pretty output
+./bin/ai-quota json           # snapshot the extension consumes
+./bin/ai-quota doctor         # security self-check (hosts, credential perms, written files)
+./bin/ai-quota config get     # settings the preferences window can change
+./bin/ai-quota swiftbar       # macOS SwiftBar plugin output (alerts only sent on macOS)
+./bin/ai-quota notify         # macOS notifications (no-op elsewhere)
 ```
 
 ## Build / install
@@ -53,5 +53,5 @@ tests/compat/run.sh 45 51       # chosen versions; map in tests/compat/versions.
 
 ## Other
 
-- Extension logs: `journalctl --user -b -o cat /usr/bin/gnome-shell | grep -iE 'ai-credits|JS ERROR'`
+- Extension logs: `journalctl --user -b -o cat /usr/bin/gnome-shell | grep -iE 'ai-quota|JS ERROR'`
 - No migrations, no build step, no dependencies.

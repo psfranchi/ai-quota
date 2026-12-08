@@ -1,5 +1,5 @@
 # GNOME Shell compatibility test image. One image per Fedora release:
-#   podman build --build-arg FEDORA=40 -t ai-credits-compat:gnome46 -f Containerfile .
+#   podman build --build-arg FEDORA=40 -t ai-quota-compat:gnome46 -f Containerfile .
 # Nothing from the host is copied in; run.sh mounts the extension and these
 # test files read-only at run time, with no network.
 ARG FEDORA=41

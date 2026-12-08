@@ -13,9 +13,9 @@ import _guard  # noqa: E402,F401  (no real Keychain / osascript / network in tes
 
 from unittest import mock  # noqa: E402
 
-from ai_credits import __version__, cli  # noqa: E402
+from ai_quota import __version__, cli  # noqa: E402
 
-METADATA = ROOT / "extension/ai-credits@local/metadata.json"
+METADATA = ROOT / "extension/ai-quota@psfranchi.github.io/metadata.json"
 
 
 class ReleaseTests(unittest.TestCase):
@@ -37,7 +37,7 @@ class ReleaseTests(unittest.TestCase):
             self.assertIn("import _guard", f.read_text(), f.name)
 
     def test_guard_blocks_keychain_osascript_and_network(self):
-        from ai_credits import alerts, creds, http as aic_http
+        from ai_quota import alerts, creds, http as aic_http
         with self.assertRaises(_guard.GuardError):
             creds.read_keychain("Claude Code-credentials")
         with mock.patch.object(sys, "platform", "darwin"), self.assertRaises(_guard.GuardError):
@@ -63,9 +63,9 @@ class ReleaseTests(unittest.TestCase):
 
     def test_version_string(self):
         with mock.patch.object(cli, "installed_revision", return_value="0123456789abcdef0123"):
-            self.assertEqual(cli.version_string(), f"ai-credits {__version__} (rev 0123456789ab)")
+            self.assertEqual(cli.version_string(), f"ai-quota {__version__} (rev 0123456789ab)")
         with mock.patch.object(cli, "installed_revision", return_value="dev (working tree)"):
-            self.assertEqual(cli.version_string(), f"ai-credits {__version__} (dev)")
+            self.assertEqual(cli.version_string(), f"ai-quota {__version__} (dev)")
 
 
 if __name__ == "__main__":

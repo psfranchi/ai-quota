@@ -17,12 +17,12 @@ jobs:
       - name: Compile
         run: python3 -m compileall -q src tests
       - name: Shellcheck
-        run: shellcheck install.sh uninstall.sh macos/ai-credits.5m.sh tests/compat/*.sh
+        run: shellcheck install.sh uninstall.sh macos/ai-quota.5m.sh tests/compat/*.sh
       - name: Extension syntax
         run: |
-          cp extension/ai-credits@local/extension.js "$RUNNER_TEMP/extension.mjs"
+          cp extension/ai-quota@psfranchi.github.io/extension.js "$RUNNER_TEMP/extension.mjs"
           node --check "$RUNNER_TEMP/extension.mjs"
-          cp extension/ai-credits@local/prefs.js "$RUNNER_TEMP/prefs.mjs"
+          cp extension/ai-quota@psfranchi.github.io/prefs.js "$RUNNER_TEMP/prefs.mjs"
           node --check "$RUNNER_TEMP/prefs.mjs"
       - name: Agent config in sync
         run: python3 scripts/agentic_sync.py --check
@@ -42,4 +42,4 @@ jobs:
       - name: Shellcheck
         run: |
           brew install shellcheck
-          shellcheck install.sh uninstall.sh macos/ai-credits.5m.sh tests/compat/*.sh
+          shellcheck install.sh uninstall.sh macos/ai-quota.5m.sh tests/compat/*.sh

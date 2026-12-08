@@ -31,7 +31,7 @@ fedora_for() {
 # Known-unrelated log lines per GNOME version (extended regex), caused by the
 # system services a container lacks (logind, accountsservice, upower, ...).
 # check.sh drops matching lines, but never a line containing "JS ERROR" or
-# "ai-credits": those always count. Keep each entry specific.
+# "ai-quota": those always count. Keep each entry specific.
 compat_ignore_for() {
   local common='Could not get a proxy for user [0-9]+: .*org\.freedesktop\.login1'
   case "$1" in

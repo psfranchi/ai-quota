@@ -1,5 +1,5 @@
 ---
-description: Stack conventions for ai-credits (Python stdlib CLI + GNOME Shell extension)
+description: Stack conventions for ai-quota (Python stdlib CLI + GNOME Shell extension)
 alwaysApply: true
 ---
 
@@ -8,21 +8,21 @@ alwaysApply: true
 ## Commands
 
 - Test: `python3 -m unittest discover -s tests -v`
-- Lint/syntax: `python3 -m compileall -q src tests`; `cp extension/ai-credits@local/extension.js /tmp/aic.mjs && node --check /tmp/aic.mjs` (same for `prefs.js`); `shellcheck install.sh uninstall.sh macos/ai-credits.5m.sh tests/compat/*.sh`
+- Lint/syntax: `python3 -m compileall -q src tests`; `cp extension/ai-quota@psfranchi.github.io/extension.js /tmp/aic.mjs && node --check /tmp/aic.mjs` (same for `prefs.js`); `shellcheck install.sh uninstall.sh macos/ai-quota.5m.sh tests/compat/*.sh`
 - GNOME compat matrix: `tests/compat/run.sh [45 46 …]` (podman, local only)
-- Run: `./bin/ai-credits --force`
+- Run: `./bin/ai-quota --force`
 - Install: `./install.sh`
 
 ## Layout
 
-- Source: `src/ai_credits/`, `extension/ai-credits@local/`, `bin/`, `macos/`
+- Source: `src/ai_quota/`, `extension/ai-quota@psfranchi.github.io/`, `bin/`, `macos/`
 - Tests: `tests/` (+ `tests/fixtures/`, `tests/compat/`)
 
 ## Do
 
 - Keep Python stdlib-only and the extension (`extension.js`, `prefs.js`) and the SwiftBar plugin free of network/credential access.
 - Add a fixture + test for every provider/parse change.
-- Keep the `ai-credits json` snapshot backward compatible (bump `SCHEMA_VERSION` otherwise).
+- Keep the `ai-quota json` snapshot backward compatible (bump `SCHEMA_VERSION` otherwise).
 
 ## Don't
 

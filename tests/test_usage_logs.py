@@ -16,8 +16,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _guard  # noqa: E402,F401  (no real Keychain / osascript / network in tests)
 
-from ai_credits import config, core, paths, render, usage_logs  # noqa: E402
-from ai_credits.model import ProviderResult, Window, iso  # noqa: E402
+from ai_quota import config, core, paths, render, usage_logs  # noqa: E402
+from ai_quota.model import ProviderResult, Window, iso  # noqa: E402
 
 FIX = Path(__file__).parent / "fixtures"
 NOW = datetime(2030, 1, 1, 13, 0, tzinfo=timezone.utc)

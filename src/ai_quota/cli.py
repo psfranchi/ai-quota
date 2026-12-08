@@ -15,12 +15,12 @@ from .providers import PROVIDERS
 
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[2]  # checkout or pinned copy
-INSTALL_BASE = Path.home() / ".local/share/ai-credits"
+INSTALL_BASE = Path.home() / ".local/share/ai-quota"
 PROXY_VARS = ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy")
 CA_VARS = ("SSL_CERT_FILE", "SSL_CERT_DIR")
 PBCOPY = "/usr/bin/pbcopy"
 KEYCHAIN_NOTE = (
-    "macOS asks before ai-credits reads this Keychain item. \"Allow\" asks again on every refresh;"
+    "macOS asks before ai-quota reads this Keychain item. \"Allow\" asks again on every refresh;"
     " \"Always Allow\" lets any program running as you read the item via /usr/bin/security.")
 
 
@@ -34,16 +34,16 @@ def installed_revision() -> str:
 
 
 def version_string() -> str:
-    """`ai-credits X.Y.Z (rev <12 hex>)` for a pinned copy, `(dev)` otherwise."""
+    """`ai-quota X.Y.Z (rev <12 hex>)` for a pinned copy, `(dev)` otherwise."""
     rev = installed_revision()
     tag = "dev" if rev.startswith("dev") else f"rev {rev[:12]}"
-    return f"ai-credits {__version__} ({tag})"
+    return f"ai-quota {__version__} ({tag})"
 
 
 def install_mode() -> str:
-    link = Path.home() / ".local/bin/ai-credits"
+    link = Path.home() / ".local/bin/ai-quota"
     if not link.exists():
-        return "not installed (~/.local/bin/ai-credits missing)"
+        return "not installed (~/.local/bin/ai-quota missing)"
     target = link.resolve()
     if target.is_relative_to(INSTALL_BASE.resolve()):
         return f"pinned copy ({target.parents[1]})"
@@ -71,7 +71,7 @@ def proxy_warnings() -> list[str]:
 
 def cmd_doctor(cfg: dict) -> int:
     """Show exactly what this tool reads, writes and contacts."""
-    print(f"ai-credits {__version__}")
+    print(f"ai-quota {__version__}")
     print(f"Revision: {installed_revision()}")
     print(f"Install mode: {install_mode()}\n")
     print("Network: only these hosts are contacted (directly, or through your configured proxy;"
@@ -120,13 +120,28 @@ def cmd_doctor(cfg: dict) -> int:
         if d.exists() and (d.stat().st_mode & 0o077):
             ok = False
             print(f"      ⚠ {d} is accessible by others")
-    if sys.platform == "darwin":
-        print("\nMenu bar: SwiftBar plugin ai-credits.5m.sh (installed by ./install.sh when SwiftBar is set up)")
-        print("Notifications: /usr/bin/osascript, sent by `ai-credits swiftbar` / `ai-credits notify`")
+    if paths.old_install_present():
+        ok = False
+        print(f"      ⚠ old install still present: remove {paths.legacy_bin()} (rm {paths.legacy_bin()})"
+              " and re-run ./install.sh; the old ai-credits data folders move once it is gone")
     else:
-        ext = Path.home() / ".local/share/gnome-shell/extensions/ai-credits@local"
+        for legacy, new in paths.legacy_leftovers():
+            if new == paths.cache_dir() and os.path.lexists(new):
+                print(f"      note: old cache folder {legacy} is left over; safe to delete")
+                continue
+            ok = False
+            why = ("it already exists" if os.path.lexists(new)
+                   else "not a directory of yours, a symlink, or writable by others")
+            how = ("history.jsonl / reports.jsonl live there and must be merged by hand"
+                   if new == paths.state_dir() else "merge or delete it by hand")
+            print(f"      ⚠ old data folder {legacy} was not moved to {new} ({why}); {how}")
+    if sys.platform == "darwin":
+        print("\nMenu bar: SwiftBar plugin ai-quota.5m.sh (installed by ./install.sh when SwiftBar is set up)")
+        print("Notifications: /usr/bin/osascript, sent by `ai-quota swiftbar` / `ai-quota notify`")
+    else:
+        ext = Path.home() / ".local/share/gnome-shell/extensions/ai-quota@psfranchi.github.io"
         print(f"\nGNOME extension: {'installed' if ext.exists() else 'not installed'} ({ext})")
-    print(f"CLI on PATH: {shutil.which('ai-credits') or 'no'}")
+    print(f"CLI on PATH: {shutil.which('ai-quota') or 'no'}")
     print("\n" + ("All checks passed." if ok else "Some checks need attention."))
     return 0 if ok else 1
 
@@ -202,7 +217,7 @@ def cmd_breakdown(cfg: dict, args) -> int:
                     print(f"  {label:<43} {'~' + format(v, '.0f') + '%':>14}")
             print()
     if not shown:
-        print("No window data to break down (see `ai-credits status`).")
+        print("No window data to break down (see `ai-quota status`).")
         return 1
     print("Shares are estimates from local Claude Code / Codex session logs (token counts weighted by"
           " model), not exact quota accounting.")
@@ -238,7 +253,7 @@ def cmd_config(args) -> int:
         try:
             name, value = config.set_value(args.name, args.value)
         except (ValueError, OSError) as e:
-            print(f"ai-credits: config set: {e}", file=sys.stderr)
+            print(f"ai-quota: config set: {e}", file=sys.stderr)
             return 2
         print(f"{name} = {config._toml(value)}")
         return 0
@@ -260,13 +275,13 @@ def _send_alerts(snap: dict) -> int:
     try:
         return alerts.run(snap)
     except Exception as e:
-        print(f"ai-credits: notify failed ({type(e).__name__})", file=sys.stderr)
+        print(f"ai-quota: notify failed ({type(e).__name__})", file=sys.stderr)
         return 0
 
 
 def cmd_notify(cfg: dict, args) -> int:
     if sys.platform != "darwin":
-        print("ai-credits notify: macOS only (on GNOME the extension sends notifications); nothing sent.")
+        print("ai-quota notify: macOS only (on GNOME the extension sends notifications); nothing sent.")
         return 0
     sent = _send_alerts(core.collect(cfg, force=args.force))
     print(f"{sent} notification{'' if sent == 1 else 's'} sent")
@@ -279,7 +294,7 @@ def cmd_swiftbar(cfg: dict, args) -> int:
     # A menu bar item must always render: any failure becomes a minimal valid item.
     try:
         snap = core.collect(cfg, force=args.force)
-        out = render.swiftbar(snap, [sys.executable, "-I", str(Path.home() / ".local/bin/ai-credits")],
+        out = render.swiftbar(snap, [sys.executable, "-I", str(Path.home() / ".local/bin/ai-quota")],
                               str(config.path()))
     except Exception as e:
         print(render.swiftbar_failed(f"failed ({type(e).__name__})"))
@@ -300,7 +315,7 @@ def _copy_summary(snap: dict) -> int:
         subprocess.run([PBCOPY], input=text.encode(), env={"PATH": "/usr/bin:/bin", "LANG": "en_US.UTF-8"},
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10, check=True)
     except (OSError, subprocess.SubprocessError):
-        print("ai-credits: could not copy the summary", file=sys.stderr)
+        print("ai-quota: could not copy the summary", file=sys.stderr)
         return 1
     return 0
 
@@ -317,12 +332,16 @@ def _positive_hours(v: str) -> float:
 
 def main(argv: list[str] | None = None) -> int:
     os.umask(0o077)
+    # One-time move of the pre-0.6.1 ai-credits data folders. Reported on stderr so
+    # json / waybar / statusline output stays clean.
+    for old, new in paths.migrate_legacy():
+        print(f"ai-quota: moved old data folder {old} to {new}", file=sys.stderr)
     # --force is accepted before or after the subcommand. The subcommand copy
     # uses SUPPRESS so it doesn't overwrite a value given before it.
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("-f", "--force", action="store_true", default=argparse.SUPPRESS,
                         help="bypass the cache and fetch now")
-    ap = argparse.ArgumentParser(prog="ai-credits", description="Show Claude / Codex plan usage.")
+    ap = argparse.ArgumentParser(prog="ai-quota", description="Show Claude / Codex plan usage.")
     ap.add_argument("--version", action="version", version=version_string())
     ap.add_argument("-f", "--force", action="store_true", help="bypass the cache and fetch now")
     sub = ap.add_subparsers(dest="cmd")

@@ -4,9 +4,9 @@ import os
 import sys
 
 if sys.version_info < (3, 11):  # tomllib; e.g. macOS's /usr/bin/python3 is older
-    sys.exit("ai-credits needs Python 3.11 or newer (macOS: `brew install python` or python.org).")
+    sys.exit("ai-quota needs Python 3.11 or newer (macOS: `brew install python` or python.org).")
 src = os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "src")
 sys.path.insert(0, os.path.abspath(src))
-from ai_credits.cli import main  # noqa: E402
+from ai_quota.cli import main  # noqa: E402
 
 sys.exit(main())

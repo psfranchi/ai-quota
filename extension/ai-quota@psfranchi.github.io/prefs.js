@@ -1,9 +1,9 @@
-// AI Credits — preferences window (GNOME Extensions app → AI Credits → ⚙).
+// AI Quota — preferences window (GNOME Extensions app → AI Quota → ⚙).
 //
 // Security model: like the extension, this never opens credential files,
 // never reads or writes config.toml itself and never talks to the network. It
-// only runs the local CLI: `ai-credits config get --json` to show the
-// settings and `ai-credits config set SECTION.KEY VALUE` (argv, no shell) to
+// only runs the local CLI: `ai-quota config get --json` to show the
+// settings and `ai-quota config set SECTION.KEY VALUE` (argv, no shell) to
 // change one. The CLI owns validation and the file; path settings
 // (credentials, session-log folders) are not editable here.
 
@@ -24,10 +24,10 @@ const PANEL_STYLES = [
 
 // Same lookup as extension.js (prefs runs in a separate process).
 function findCli() {
-    const local = GLib.build_filenamev([GLib.get_home_dir(), '.local', 'bin', 'ai-credits']);
+    const local = GLib.build_filenamev([GLib.get_home_dir(), '.local', 'bin', 'ai-quota']);
     if (GLib.file_test(local, GLib.FileTest.IS_EXECUTABLE))
         return local;
-    return GLib.find_program_in_path('ai-credits');
+    return GLib.find_program_in_path('ai-quota');
 }
 
 // Run the CLI with fixed argv. Resolves to stdout; rejects with the last
@@ -36,7 +36,7 @@ function runCli(args) {
     return new Promise((resolve, reject) => {
         const cli = findCli();
         if (!cli) {
-            reject(new Error('ai-credits CLI not found. Run ./install.sh in the project folder.'));
+            reject(new Error('ai-quota CLI not found. Run ./install.sh in the project folder.'));
             return;
         }
         let proc;
@@ -44,7 +44,7 @@ function runCli(args) {
             proc = Gio.Subprocess.new([cli, ...args],
                 Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE);
         } catch (e) {
-            reject(new Error(`Cannot start ai-credits: ${e.message}`));
+            reject(new Error(`Cannot start ai-quota: ${e.message}`));
             return;
         }
         let kill = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, CLI_TIMEOUT_SECONDS, () => {
@@ -62,7 +62,7 @@ function runCli(args) {
                 if (p.get_successful())
                     resolve(out ?? '');
                 else
-                    reject(new Error((err ?? '').trim().split('\n').pop() || 'ai-credits failed'));
+                    reject(new Error((err ?? '').trim().split('\n').pop() || 'ai-quota failed'));
             } catch (e) {
                 reject(e);
             }
@@ -87,9 +87,9 @@ function parseList(text) {
     return nums.every(n => Number.isFinite(n)) ? nums : null;
 }
 
-export default class AiCreditsPreferences extends ExtensionPreferences {
+export default class AiQuotaPreferences extends ExtensionPreferences {
     fillPreferencesWindow(window) {
-        const page = new Adw.PreferencesPage({title: 'AI Credits', icon_name: 'preferences-system-symbolic'});
+        const page = new Adw.PreferencesPage({title: 'AI Quota', icon_name: 'preferences-system-symbolic'});
         window.add(page);
         this._window = window;
         this._rows = {};      // name -> {apply(value)}: shows a value without sending it
@@ -117,7 +117,7 @@ export default class AiCreditsPreferences extends ExtensionPreferences {
             const data = JSON.parse(out);
             const settings = data?.settings;
             if (settings === null || typeof settings !== 'object')
-                throw new Error('unexpected output from ai-credits config get');
+                throw new Error('unexpected output from ai-quota config get');
             this._build(page, settings);
         }).catch(e => {
             if (this._closed)
@@ -125,7 +125,7 @@ export default class AiCreditsPreferences extends ExtensionPreferences {
             const group = new Adw.PreferencesGroup({
                 title: 'Settings unavailable',
                 description: GLib.markup_escape_text(
-                    `${e.message}\nYou can still edit ~/.config/ai-credits/config.toml by hand.`, -1),
+                    `${e.message}\nYou can still edit ~/.config/ai-quota/config.toml by hand.`, -1),
             });
             page.add(group);
         });
@@ -277,7 +277,7 @@ export default class AiCreditsPreferences extends ExtensionPreferences {
         try {
             this._window.add_toast(new Adw.Toast({title: text, timeout: 5, use_markup: false}));
         } catch (e) {
-            console.warn(`ai-credits prefs: ${text} (${e.message})`);
+            console.warn(`ai-quota prefs: ${text} (${e.message})`);
         }
     }
 }

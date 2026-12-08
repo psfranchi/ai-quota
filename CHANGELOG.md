@@ -4,6 +4,41 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.6.1] - 2026-12-08
+
+### Changed
+- Renamed to **ai-quota** (it shows subscription limits, not paid credits). Entries below keep
+  the old name `ai-credits` for the releases they describe.
+  - Command `ai-quota` (`bin/ai-quota`), Python package `ai_quota`. There is no `ai-credits` alias.
+  - GNOME extension UUID `ai-quota@psfranchi.github.io` (was `ai-credits@local`), name "AI Quota".
+  - Data folders `~/.config/ai-quota`, `~/.cache/ai-quota`, `~/.local/state/ai-quota`; pinned
+    copies in `~/.local/share/ai-quota/`.
+  - SwiftBar plugin `macos/ai-quota.5m.sh` (marker `# ai-quota-swiftbar-plugin`).
+  - The provider User-Agents (`claude-cli/…`, `codex-cli`) are unchanged.
+
+### Added
+- Data migrates automatically: once the old install is gone (no working `~/.local/bin/ai-credits`;
+  a dangling link doesn't count), `ai-quota` renames each old `ai-credits` config / cache / state
+  folder to the new name on its next run, but only when the new one does not exist yet and the
+  old one is a real directory (not a symlink) owned by you and not writable by group or others.
+  It never merges or overwrites a non-empty folder, and prints one line per moved folder on
+  stderr. An old config / state folder left behind, or a still-present old install, is reported
+  by `ai-quota doctor` as a failure; a left-over old cache folder is only a note.
+  The extension's `notified.json` moves with the cache folder, so alerts don't fire again; if
+  the new cache folder already exists (the new CLI ran before `install.sh`), only that file is
+  moved into it, when it has none.
+- `install.sh` removes the old install. It first checks that the new CLI starts (on failure
+  nothing is touched), then drops `ai-credits@local` from `enabled-extensions`, links the new
+  install, removes the `~/.local/bin/ai-credits` and `ai-credits@local` extension links (only
+  when they point into `~/.local/share/ai-credits/` or to their old path in this checkout), and
+  after `init-config` succeeded the old pinned copies (`backup-*` folders are kept) and on macOS
+  the old SwiftBar plugin if it carries the old marker and the plugin folder is private. If a
+  working `~/.local/bin/ai-credits` that isn't ours is left, it stops before `init-config` with
+  the `rm` command to run, then re-run it. "Extension pre-enabled" is printed only when it
+  changed `enabled-extensions`. `uninstall.sh` removes the same old-name leftovers by the same rules.
+- The extension's `metadata.json` links the GitHub repository (`url`:
+  https://github.com/psfranchi/ai-quota); the README install steps start with `git clone`.
+
 ## [0.6.0] - 2026-12-08
 
 ### Added

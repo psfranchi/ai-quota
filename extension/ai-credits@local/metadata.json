@@ -1,8 +1,0 @@
-{
-  "uuid": "ai-credits@local",
-  "name": "AI Credits",
-  "description": "Claude and Codex plan usage in the top bar. Thin UI over the local `ai-credits` CLI; this extension never reads credentials itself.",
-  "shell-version": ["45", "46", "47", "48", "49", "50", "51"],
-  "version": 6,
-  "version-name": "0.6.0"
-}

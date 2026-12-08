@@ -2,7 +2,7 @@
 # Runs INSIDE the compat container (started by run.sh). Usage: check.sh <gnome major>
 #
 # Starts a headless GNOME Shell with the extension pre-enabled and a stub
-# `ai-credits` (fixtures only: no credentials, no network). The container has
+# `ai-quota` (fixtures only: no credentials, no network). The container has
 # no system bus, so an unprivileged second dbus-daemon stands in for it; and
 # the test-only extension unsafe-mode@compat turns on unsafe mode (there is no
 # --unsafe-mode flag) so Shell.Eval works. Then:
@@ -12,16 +12,16 @@
 #      available (and opening the menu), else by touching config.toml, which
 #      the extension watches;
 #   3. opens the preferences window and checks it asked the stub for settings;
-#   4. fails on any JS ERROR, *-CRITICAL or ai-credits line in the logs (the
-#      extension logs caught refresh / alert errors as "ai-credits: ...").
+#   4. fails on any JS ERROR, *-CRITICAL or ai-quota line in the logs (the
+#      extension logs caught refresh / alert errors as "ai-quota: ...").
 # Exit: 0 PASS, 1 FAIL, 3 PARTIAL (no Shell.Eval, so the menu was never opened).
 # COMPAT_IGNORE (extended regex) drops more known-unrelated log lines, on top
-# of the per-version defaults in versions.sh (never JS ERROR / ai-credits lines);
+# of the per-version defaults in versions.sh (never JS ERROR / ai-quota lines);
 # COMPAT_SKIP_PREFS=1 skips step 3.
 set -uo pipefail
 
 GNOME="${1:?usage: check.sh <gnome major>}"
-UUID="ai-credits@local"
+UUID="ai-quota@psfranchi.github.io"
 HELPER="unsafe-mode@compat"   # test-only extension: turns on unsafe mode for Shell.Eval
 COMPAT=/src/compat
 EXT_SRC=/src/extension
@@ -32,8 +32,8 @@ export XDG_CONFIG_HOME="$HOME/.config" XDG_CACHE_HOME="$HOME/.cache" XDG_DATA_HO
 export GSETTINGS_BACKEND=keyfile   # gsettings and the shell share one settings file; no dconf needed
 export AIC_FIXTURES="$COMPAT/fixtures"
 export NO_AT_BRIDGE=1 XDG_CURRENT_DESKTOP=GNOME LANG=C.UTF-8
-STUB_DIR="$XDG_CACHE_HOME/ai-credits-stub"
-CONFIG="$XDG_CONFIG_HOME/ai-credits/config.toml"
+STUB_DIR="$XDG_CACHE_HOME/ai-quota-stub"
+CONFIG="$XDG_CONFIG_HOME/ai-quota/config.toml"
 SHELL_LOG="$HOME/shell.log"
 SESSION_LOG="$HOME/session.log"
 REPORT="$HOME/report.txt"
@@ -223,8 +223,8 @@ trap 'kill "$SYSTEM_BUS_PID" 2>/dev/null' EXIT
 mkdir -p "$XDG_DATA_HOME/gnome-shell/extensions/$UUID" "$HOME/.local/bin" "$(dirname "$CONFIG")" "$STUB_DIR"
 cp -R "$EXT_SRC/." "$XDG_DATA_HOME/gnome-shell/extensions/$UUID/"
 cp -R "$COMPAT/$HELPER" "$XDG_DATA_HOME/gnome-shell/extensions/"
-cp "$COMPAT/stub-ai-credits" "$HOME/.local/bin/ai-credits"
-chmod 755 "$HOME/.local/bin/ai-credits"
+cp "$COMPAT/stub-ai-quota" "$HOME/.local/bin/ai-quota"
+chmod 755 "$HOME/.local/bin/ai-quota"
 : > "$CONFIG"
 : > "$STUB_DIR/calls.log"
 
@@ -232,10 +232,10 @@ dbus-run-session -- "$0" --in-session "$GNOME" > "$SESSION_LOG" 2>&1
 
 echo "== GNOME $GNOME"
 cat "$REPORT" 2>/dev/null || echo "FAIL: no report (the session did not run)"
-# Our own lines: "ai-credits: ..." warnings, or an error naming the extension
+# Our own lines: "ai-quota: ..." warnings, or an error naming the extension
 # (D-Bus activation notices that merely mention the uuid are not errors).
-PATTERN='JS ERROR|-CRITICAL|ai-credits: |ai-credits@local.*([Ee]rror|[Ee]xception|[Ff]ail)'
-PROTECTED='JS ERROR|ai-credits'
+PATTERN='JS ERROR|-CRITICAL|ai-quota: |ai-quota@psfranchi\.github\.io.*([Ee]rror|[Ee]xception|[Ff]ail)'
+PROTECTED='JS ERROR|ai-quota'
 # shellcheck source=tests/compat/versions.sh
 . "$COMPAT/versions.sh"
 IGNORE="$(compat_ignore_for "$GNOME")${COMPAT_IGNORE:+|$COMPAT_IGNORE}"

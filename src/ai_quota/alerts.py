@@ -3,7 +3,7 @@
 `check()` is a port of extension.js `_handleAlerts`: the same thresholds, pace
 alert, use-it-or-lose-it reminder, "limit reset" note and weekly report, with
 the same per-window-instance state keys and pruning. The state lives in
-~/.cache/ai-credits/notified-cli.json (0600), separate from the extension's.
+~/.cache/ai-quota/notified-cli.json (0600), separate from the extension's.
 
 Delivery uses `/usr/bin/osascript` with an `on run argv` script: title and
 body are passed as arguments and never become part of the AppleScript source.
@@ -91,7 +91,7 @@ def check(prev: dict | None, snap: dict, state: dict, now_ms: float, send=None) 
                 vs = f" ({'+' if vs >= 0 else ''}{js_round(vs)} vs the week before)" if _num(vs) else ""
                 sent = emit(f"{name} last week: {js_round(r['final_pct'])}% used{peak}",
                             f"{'Hit the limit' if r.get('hit_limit') is True else 'Did not hit the limit'}{vs}. "
-                            "Details: ai-credits report")
+                            "Details: ai-quota report")
             # Recorded even when switched off, so enabling it later doesn't announce an old report.
             if sent:
                 state[key] = {"seen": now_ms, "report": True}
@@ -181,7 +181,7 @@ def deliver(title: str, body: str) -> bool:
     argv = [OSASCRIPT]
     for line in APPLESCRIPT:
         argv += ["-e", line]
-    argv += ["ai-credits", clean(title)[:MAX_TEXT], clean(body)[:MAX_TEXT]]
+    argv += ["ai-quota", clean(title)[:MAX_TEXT], clean(body)[:MAX_TEXT]]
     try:
         r = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                            env={"PATH": "/usr/bin:/bin", "LANG": "C"}, timeout=10, check=False)

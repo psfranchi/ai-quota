@@ -133,7 +133,7 @@ def unlogged_text(coverage) -> str:
 
 
 def top_text(top, coverage=None) -> str:
-    """'of logged use: ai_credits 62% · notes 25% · other 13%': shares of the usage
+    """'of logged use: ai_quota 62% · notes 25% · other 13%': shares of the usage
     logged on this machine (web, desktop and other machines aren't in the logs),
     then ' — unlogged ~35% (web/cloud/other machine)' when that part is large."""
     parts = []
@@ -217,7 +217,7 @@ def pretty(snap: dict, color: bool | None = None) -> str:
             lines.append(f"  rate-limit reset credits available: {clean(ex['reset_credits'])}")
         lines.append("")
     if not snap["providers"]:
-        lines.extend(["No providers enabled (see ai-credits init-config).", ""])
+        lines.extend(["No providers enabled (see ai-quota init-config).", ""])
     gen = parse_iso(snap.get("generated_at"))
     if gen:
         age = int((utcnow() - gen).total_seconds())
@@ -384,8 +384,8 @@ def summary(snap: dict) -> str:
 
 def swiftbar_failed(reason: str) -> str:
     """A minimal valid plugin output for when the real one can't be built."""
-    return "\n".join([_sb_line("AI ⚠"), "---", _sb_line(f"ai-credits: {reason}"),
-                      _sb_line("Run `ai-credits doctor` in a terminal")])
+    return "\n".join([_sb_line("AI ⚠"), "---", _sb_line(f"ai-quota: {reason}"),
+                      _sb_line("Run `ai-quota doctor` in a terminal")])
 
 
 def swiftbar(snap: dict, cli_argv: list[str], config_file: str) -> str:
@@ -438,7 +438,7 @@ def swiftbar(snap: dict, cli_argv: list[str], config_file: str) -> str:
             out.append(_sb_line(f"Rate-limit reset credits: {clean(ex['reset_credits'])}", size=12))
         out.append("---")
     if not snap["providers"]:
-        out.extend([_sb_line("No providers enabled (see ai-credits init-config)."), "---"])
+        out.extend([_sb_line("No providers enabled (see ai-quota init-config)."), "---"])
     gen = parse_iso(snap.get("generated_at"))
     if gen:
         age = max(0, round((utcnow() - gen).total_seconds() / 60))

@@ -1,5 +1,5 @@
-"""`ai-credits config get / set` (used by the GNOME preferences window).
-Temp XDG dirs only: the real ~/.config/ai-credits/config.toml is never touched."""
+"""`ai-quota config get / set` (used by the GNOME preferences window).
+Temp XDG dirs only: the real ~/.config/ai-quota/config.toml is never touched."""
 
 import contextlib
 import io
@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _guard  # noqa: E402,F401  (no real Keychain / osascript / network in tests)
 
-from ai_credits import cli, config, paths  # noqa: E402
+from ai_quota import cli, config, paths  # noqa: E402
 
 USER_TOML = """\
 # my settings
@@ -145,7 +145,7 @@ class ConfigCliTests(unittest.TestCase):
             rc, out, err = self.run_cli("config", "set", name, value)
             self.assertEqual(rc, 2, (name, value))
             self.assertEqual(out, "")
-            self.assertTrue(err.startswith("ai-credits: config set:"), err)
+            self.assertTrue(err.startswith("ai-quota: config set:"), err)
         self.assertEqual(config.path().read_bytes(), before)
 
     def test_unparsable_or_symlinked_config_refused(self):

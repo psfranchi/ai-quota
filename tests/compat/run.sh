@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # GNOME Shell compatibility matrix for the extension (run locally before a
 # release; not in CI). One Fedora container per GNOME version, a headless
-# shell, a stub ai-credits that prints fixture snapshots.
+# shell, a stub ai-quota that prints fixture snapshots.
 #
 #   tests/compat/run.sh            # the default versions (versions.sh)
 #   tests/compat/run.sh 45 50 51   # chosen versions
@@ -29,7 +29,7 @@ fi
 read -r -a VERSIONS <<< "${*:-$COMPAT_DEFAULT}"
 OUT="$HERE/out"
 mkdir -p -- "$OUT"
-METADATA="$ROOT/extension/ai-credits@local/metadata.json"
+METADATA="$ROOT/extension/ai-quota@psfranchi.github.io/metadata.json"
 declare -a ROWS=()
 failed=0
 
@@ -40,7 +40,7 @@ for v in "${VERSIONS[@]}"; do
     failed=1
     continue
   fi
-  image="localhost/ai-credits-compat:gnome$v"
+  image="localhost/ai-quota-compat:gnome$v"
   echo "== GNOME $v (Fedora $fedora): building $image" >&2
   if ! podman build -q --build-arg "FEDORA=$fedora" -t "$image" -f "$HERE/Containerfile" "$HERE" > "$log" 2>&1; then
     ROWS+=("$v|$fedora|FAIL|image build failed (see $log)")
@@ -51,7 +51,7 @@ for v in "${VERSIONS[@]}"; do
   rc=0
   podman run --rm --network=none --security-opt label=disable \
     -e "COMPAT_IGNORE=${COMPAT_IGNORE:-}" -e "COMPAT_SKIP_PREFS=${COMPAT_SKIP_PREFS:-}" \
-    -v "$ROOT/extension/ai-credits@local:/src/extension:ro" \
+    -v "$ROOT/extension/ai-quota@psfranchi.github.io:/src/extension:ro" \
     -v "$HERE:/src/compat:ro" \
     "$image" /src/compat/check.sh "$v" >> "$log" 2>&1 || rc=$?
   case "$rc" in

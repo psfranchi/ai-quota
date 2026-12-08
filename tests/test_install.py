@@ -17,12 +17,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _guard  # noqa: E402,F401  (no real Keychain / osascript / network in tests)
 
 ROOT = Path(__file__).resolve().parents[1]
-UUID = "ai-credits@local"
+UUID = "ai-quota@psfranchi.github.io"
+OLD_UUID = "ai-credits@local"  # the name before v0.6.1; install.sh cleans it up
 # Everything install.sh (and the launcher it runs) needs, and nothing more.
 TOOLS = ("bash", "env", "git", "python3", "tar", "mkdir", "rm", "ln", "mv", "date",
          "basename", "dirname", "rmdir", "uname", "grep", "cp", "chmod")
-MARKER = "# ai-credits-swiftbar-plugin"
-PLUGIN = "ai-credits.5m.sh"
+MARKER = "# ai-quota-swiftbar-plugin"
+PLUGIN = "ai-quota.5m.sh"
+OLD_MARKER = "# ai-credits-swiftbar-plugin"
+OLD_PLUGIN = "ai-credits.5m.sh"
 MISSING = [t for t in TOOLS if shutil.which(t) is None]
 
 
@@ -64,7 +67,7 @@ class InstallSandboxTests(unittest.TestCase):
             "GIT_CONFIG_NOSYSTEM": "1",
             "GIT_CONFIG_GLOBAL": os.devnull,
             # The Linux branch, also on a macOS runner (the Darwin tests set it explicitly).
-            "AI_CREDITS_OS": "Linux",
+            "AI_QUOTA_OS": "Linux",
         }
         self.repo = base / "repo"
         self.repo.mkdir()
@@ -75,9 +78,12 @@ class InstallSandboxTests(unittest.TestCase):
             shutil.copy2(ROOT / f, self.repo / f)
         self.git("init", "-q")
         self.commit("v1")
-        self.share = self.home / ".local/share/ai-credits"
-        self.bin_link = self.home / ".local/bin/ai-credits"
+        self.share = self.home / ".local/share/ai-quota"
+        self.bin_link = self.home / ".local/bin/ai-quota"
         self.ext_link = self.home / ".local/share/gnome-shell/extensions" / UUID
+        self.old_share = self.home / ".local/share/ai-credits"
+        self.old_bin_link = self.home / ".local/bin/ai-credits"
+        self.old_ext_link = self.home / ".local/share/gnome-shell/extensions" / OLD_UUID
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -131,12 +137,12 @@ class InstallSandboxTests(unittest.TestCase):
         rev = self.rev()
         copy = self.share / rev[:12]
         self.assertEqual((copy / "REVISION").read_text().strip(), rev)
-        self.assertEqual(self.bin_link.resolve(), (copy / "bin/ai-credits").resolve())
+        self.assertEqual(self.bin_link.resolve(), (copy / "bin/ai-quota").resolve())
         self.assertEqual(self.ext_link.resolve(), (copy / "extension" / UUID).resolve())
-        self.assertTrue((self.home / ".config/ai-credits/config.toml").exists())
+        self.assertTrue((self.home / ".config/ai-quota/config.toml").exists())
 
     def test_dirty_tree_refused(self):
-        (self.repo / "src/ai_credits/__init__.py").write_text('__version__ = "9"\n')
+        (self.repo / "src/ai_quota/__init__.py").write_text('__version__ = "9"\n')
         r = self.install()
         self.assertEqual(r.returncode, 1)
         self.assertIn("commit first", r.stderr)
@@ -151,13 +157,13 @@ class InstallSandboxTests(unittest.TestCase):
         olds = ["aaaaaaaaaaa1", "aaaaaaaaaaa2", "aaaaaaaaaaa3", "aaaaaaaaaaa4"]
         for age, name in enumerate(olds, start=1):
             self.fake_copy(name, age)
-        for keep in ("backup-ai-credits-20260101000000", "notes", "zzzzzzzzzzzz", "abc"):
+        for keep in ("backup-ai-quota-20260101000000", "notes", "zzzzzzzzzzzz", "abc"):
             self.fake_copy(keep, 100)
         r = self.install()
         self.assertEqual(r.returncode, 0, r.stderr)
         cur = self.rev()[:12]
         self.assertEqual(self.copies(), sorted([cur, "aaaaaaaaaaa1", "aaaaaaaaaaa2",
-                                                "backup-ai-credits-20260101000000", "notes",
+                                                "backup-ai-quota-20260101000000", "notes",
                                                 "zzzzzzzzzzzz", "abc"]))
         self.assertIn("Removed old copy", r.stdout)
         self.assertNotIn("backup-", r.stdout)
@@ -173,7 +179,7 @@ class InstallSandboxTests(unittest.TestCase):
             revs.append(self.rev()[:12])
             os.utime(self.share / revs[-1], (1_000_000 + i, 1_000_000 + i))
         self.assertEqual(self.copies(), sorted(revs[-3:]))
-        self.assertEqual(self.bin_link.resolve(), (self.share / revs[-1] / "bin/ai-credits").resolve())
+        self.assertEqual(self.bin_link.resolve(), (self.share / revs[-1] / "bin/ai-quota").resolve())
 
     def test_dev_links_working_tree_without_pruning(self):
         for age, name in enumerate(["bbbbbbbbbbb1", "bbbbbbbbbbb2", "bbbbbbbbbbb3", "bbbbbbbbbbb4"], 1):
@@ -181,7 +187,7 @@ class InstallSandboxTests(unittest.TestCase):
         before = self.copies()
         r = self.install("--dev")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(self.bin_link.resolve(), (self.repo / "bin/ai-credits").resolve())
+        self.assertEqual(self.bin_link.resolve(), (self.repo / "bin/ai-quota").resolve())
         self.assertEqual(self.ext_link.resolve(), (self.repo / "extension" / UUID).resolve())
         self.assertEqual(self.copies(), before)
 
@@ -239,7 +245,7 @@ class InstallSandboxTests(unittest.TestCase):
         self.assertIn("backup-", r.stderr)
         self.assertEqual((self.share / backups[0]).read_text(), "my own script\n")
 
-        # A real (non-link) ai-credits binary is left alone; no gsettings on PATH, so no call.
+        # A real (non-link) ai-quota binary is left alone; no gsettings on PATH, so no call.
         self.bin_link.write_text("not ours\n")
         r = self.uninstall()
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -255,7 +261,7 @@ class InstallSandboxTests(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertFalse(os.path.lexists(self.bin_link), args)
             self.assertFalse(os.path.lexists(self.ext_link), args)
-        # A link to somewhere else (e.g. another tool's ai-credits) is kept.
+        # A link to somewhere else (e.g. another tool's ai-quota) is kept.
         other = Path(self.tmp.name) / "other-tool"
         other.write_text("#!/bin/sh\n")
         self.bin_link.symlink_to(other)
@@ -272,7 +278,7 @@ class InstallSandboxTests(unittest.TestCase):
         self.assertEqual(self.install().returncode, 0)
         rev = self.rev()[:12]
         self.bin_link.unlink()
-        self.bin_link.symlink_to(self.share / rev / ".." / rev / "bin/ai-credits")
+        self.bin_link.symlink_to(self.share / rev / ".." / rev / "bin/ai-quota")
         r = self.uninstall()
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue(os.path.lexists(self.bin_link))
@@ -302,7 +308,244 @@ class InstallSandboxTests(unittest.TestCase):
                                  "set org.gnome.shell enabled-extensions ['other@x']"])
 
 
-    # ---------- macOS branch (AI_CREDITS_OS=Darwin; `defaults` is a stand-in) ----------
+    # ---------- the old (pre-0.6.1) ai-credits install ----------
+
+    def fake_old_install(self, rev="0123456789ab"):
+        """An ai-credits v0.6.0 pinned install: a copy, a backup and both links into it."""
+        copy = self.old_share / rev
+        (copy / "bin").mkdir(parents=True)
+        (copy / "bin/ai-credits").write_text("#!/bin/sh\n")
+        (copy / "extension" / OLD_UUID).mkdir(parents=True)
+        (self.old_share / "backup-ai-credits-20260101000000").write_text("my own script\n")
+        self.old_bin_link.parent.mkdir(parents=True, exist_ok=True)
+        self.old_ext_link.parent.mkdir(parents=True, exist_ok=True)
+        self.old_bin_link.symlink_to(copy / "bin/ai-credits")
+        self.old_ext_link.symlink_to(copy / "extension" / OLD_UUID)
+        return copy
+
+    def test_install_removes_old_pinned_install(self):
+        old_copy = self.fake_old_install()
+        log = self.fake_gsettings(f"['other@x', '{OLD_UUID}']")
+        r = self.install()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(os.path.lexists(self.old_bin_link))
+        self.assertFalse(os.path.lexists(self.old_ext_link))
+        self.assertFalse(old_copy.exists())
+        # backup-* is kept, so is the folder holding it.
+        self.assertEqual(sorted(p.name for p in self.old_share.iterdir()), ["backup-ai-credits-20260101000000"])
+        self.assertIn("Kept", r.stderr)
+        self.assertTrue(self.bin_link.exists())
+        self.assertTrue(self.ext_link.exists())
+        # The old extension is dropped first, the new one added at the end.
+        self.assertEqual(log.read_text().splitlines(),
+                         ["get org.gnome.shell enabled-extensions",
+                          "set org.gnome.shell enabled-extensions ['other@x']",
+                          "get org.gnome.shell enabled-extensions",
+                          f"set org.gnome.shell enabled-extensions ['other@x', '{UUID}']"])
+        # The kept backup is mentioned once, not on every install.
+        r = self.install()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("Kept", r.stderr)
+
+    def test_install_disables_old_extension_before_migrating(self):
+        self.fake_old_install()
+        old_cfg = self.home / ".config/ai-credits"
+        old_cfg.mkdir(parents=True, mode=0o700)
+        (old_cfg / "config.toml").write_text("[general]\nwarn_pct = 61\n")
+        new_cfg = self.home / ".config/ai-quota"
+        log = Path(self.tmp.name) / "gsettings.log"
+        shim = self.shims / "gsettings"
+        # Logs whether the data had moved yet when gsettings ran.
+        shim.write_text(f"#!{shutil.which('bash')}\n"
+                        f"if [ -e '{new_cfg}' ]; then s=after; else s=before; fi\n"
+                        f"echo \"$s $*\" >> '{log}'\n"
+                        f"[ \"$1\" = get ] && echo \"['{OLD_UUID}']\"\n"
+                        "exit 0\n")
+        shim.chmod(0o755)
+        r = self.install()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        calls = log.read_text().splitlines()
+        self.assertEqual(calls[:2], ["before get org.gnome.shell enabled-extensions",
+                                     "before set org.gnome.shell enabled-extensions []"])
+        self.assertIn("warn_pct = 61", (new_cfg / "config.toml").read_text())
+        self.assertFalse(os.path.lexists(old_cfg))
+        self.assertIn(f"moved old data folder {old_cfg} to {new_cfg}", r.stderr)
+        self.assertNotIn("moved old data folder", r.stdout)
+
+    def test_failed_init_config_keeps_old_copies(self):
+        old_copy = self.fake_old_install()
+        (self.home / ".config").mkdir()
+        (self.home / ".config/ai-quota").write_text("not a folder")  # init-config fails on this
+        r = self.install()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertTrue(old_copy.is_dir())  # deleted only after the new CLI succeeded
+        self.assertTrue(self.bin_link.exists())
+        self.assertFalse(os.path.lexists(self.old_bin_link))  # removed before the migration
+        (self.home / ".config/ai-quota").unlink()
+        r = self.install()  # a re-run finishes the job
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(old_copy.exists())
+
+    def test_known_extension_is_enabled_not_pre_enabled(self):
+        # gnome-extensions already knows the new UUID: ADD="" (no gsettings write).
+        log = self.fake_gsettings("['other@x']")
+        ext_log = Path(self.tmp.name) / "gnome-extensions.log"
+        shim = self.shims / "gnome-extensions"
+        shim.write_text(f"#!{shutil.which('bash')}\necho \"$*\" >> '{ext_log}'\nexit 0\n")
+        shim.chmod(0o755)
+        r = self.install()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(ext_log.read_text().splitlines(), [f"info {UUID}", f"enable {UUID}"])
+        self.assertIn("Extension enabled.", r.stdout)
+        self.assertNotIn("pre-enabled", r.stdout)
+        self.assertFalse([c for c in log.read_text().splitlines() if c.startswith("set")])
+
+    def test_install_removes_old_dev_links_and_empty_share(self):
+        # --dev links into this checkout (now dangling: the old names were renamed).
+        self.old_bin_link.parent.mkdir(parents=True)
+        self.old_ext_link.parent.mkdir(parents=True)
+        self.old_bin_link.symlink_to(self.repo / "bin/ai-credits")
+        self.old_ext_link.symlink_to(self.repo / "extension" / OLD_UUID)
+        (self.old_share / "aaaaaaaaaaa1").mkdir(parents=True)
+        log = self.fake_gsettings(f"@as ['{OLD_UUID}', '{UUID}']")
+        r = self.install()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(os.path.lexists(self.old_bin_link))
+        self.assertFalse(os.path.lexists(self.old_ext_link))
+        self.assertFalse(os.path.lexists(self.old_share))
+        self.assertEqual(log.read_text().splitlines()[-1],
+                         f"set org.gnome.shell enabled-extensions ['{UUID}']")
+
+    def test_install_keeps_foreign_old_links_and_real_files(self):
+        other = Path(self.tmp.name) / "other-tool"
+        other.write_text("#!/bin/sh\n")
+        self.old_bin_link.parent.mkdir(parents=True)
+        self.old_bin_link.symlink_to(other)  # another tool's ai-credits: not ours
+        self.old_ext_link.parent.mkdir(parents=True)
+        self.old_ext_link.mkdir()  # a real folder, e.g. a manual copy
+        (self.old_ext_link / "metadata.json").write_text("{}")
+        old_cfg = self.home / ".config/ai-credits"
+        old_cfg.mkdir(parents=True, mode=0o700)
+        (old_cfg / "config.toml").write_text("[general]\nwarn_pct = 61\n")
+        r = self.install()
+        # The live foreign link keeps the data from moving: stop before init-config.
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn(f"rm '{self.old_bin_link}'", r.stderr)
+        self.assertIn("re-run ./install.sh", r.stderr)
+        self.assertEqual((old_cfg / "config.toml").read_text(), "[general]\nwarn_pct = 61\n")
+        self.assertFalse(os.path.lexists(self.home / ".config/ai-quota"))
+        self.assertEqual(os.readlink(self.old_bin_link), str(other))
+        self.assertEqual((self.old_ext_link / "metadata.json").read_text(), "{}")
+        self.assertIn("not installed by us", r.stderr)
+        self.assertIn("not a symlink", r.stderr)
+        self.assertEqual(other.read_text(), "#!/bin/sh\n")
+
+    def test_old_links_into_checkout_only_at_the_exact_old_path(self):
+        self.old_bin_link.parent.mkdir(parents=True)
+        self.old_ext_link.parent.mkdir(parents=True)
+        self.old_bin_link.symlink_to(self.repo / "install.sh")  # in the checkout, but not bin/ai-credits
+        self.old_ext_link.symlink_to(self.repo / "extension" / UUID)
+        for run, rc in ((self.install, 1), (self.uninstall, 0)):  # install stops on the live old CLI link
+            r = run()
+            self.assertEqual(r.returncode, rc, r.stderr)
+            self.assertTrue(os.path.islink(self.old_bin_link))
+            self.assertTrue(os.path.islink(self.old_ext_link))
+            self.assertIn("not installed by us", r.stderr)
+
+    def test_install_keeps_old_dotdot_link_and_symlinked_share(self):
+        copy = self.fake_old_install()
+        self.old_bin_link.unlink()
+        self.old_bin_link.symlink_to(copy / ".." / copy.name / "bin/ai-credits")
+        r = self.install()
+        self.assertEqual(r.returncode, 1, r.stderr)  # stops: the live old CLI link isn't ours
+        self.assertTrue(os.path.lexists(self.old_bin_link))
+        self.assertFalse(os.path.lexists(self.old_ext_link))
+        self.assertIn("not installed by us", r.stderr)
+        self.assertTrue(copy.is_dir())  # old copies are deleted only after init-config
+        self.old_bin_link.unlink()  # the user removes it, as the error says
+        # A symlinked old share folder is never emptied.
+        elsewhere = Path(self.tmp.name) / "elsewhere"
+        (elsewhere / "bbbbbbbbbbb1").mkdir(parents=True)
+        shutil.rmtree(self.old_share)
+        self.old_share.symlink_to(elsewhere)
+        self.assertEqual(self.install().returncode, 0)
+        self.assertTrue((elsewhere / "bbbbbbbbbbb1").is_dir())
+
+    def test_dangling_old_dev_link_does_not_block_migration(self):
+        # The old checkout was renamed: its --dev link dangles and isn't at this checkout's path.
+        self.old_bin_link.parent.mkdir(parents=True)
+        self.old_bin_link.symlink_to(Path(self.tmp.name) / "ai-credits-checkout/bin/ai-credits")
+        old_cfg = self.home / ".config/ai-credits"
+        old_cfg.mkdir(parents=True, mode=0o700)
+        (old_cfg / "config.toml").write_text("[general]\nwarn_pct = 61\n")
+        r = self.install()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("already exists", r.stdout)  # init-config found the moved config, wrote no default
+        self.assertIn("warn_pct = 61", (self.home / ".config/ai-quota/config.toml").read_text())
+        self.assertFalse(os.path.lexists(old_cfg))
+        self.assertTrue(os.path.islink(self.old_bin_link))  # not ours: left, with a warning
+        self.assertIn("not installed by us", r.stderr)
+
+    def test_failed_smoke_check_touches_nothing(self):
+        old_copy = self.fake_old_install()
+        log = self.fake_gsettings(f"['{OLD_UUID}']")
+        (self.repo / "src/ai_quota/__init__.py").write_text("raise SystemExit(3)\n")
+        self.commit("broken")
+        r = self.install()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("did not start", r.stderr)
+        self.assertFalse(log.exists())  # gsettings never ran
+        self.assertFalse(os.path.lexists(self.bin_link))
+        self.assertFalse(os.path.lexists(self.ext_link))
+        self.assertTrue(os.path.islink(self.old_bin_link))
+        self.assertTrue(os.path.islink(self.old_ext_link))
+        self.assertTrue(old_copy.is_dir())
+
+    def test_pre_enabled_message_only_when_gsettings_changed(self):
+        self.fake_gsettings("['other@x']")
+        r = self.install()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("Extension pre-enabled", r.stdout)
+        (Path(self.tmp.name) / "gsettings.log").unlink()
+        log = self.fake_gsettings(f"['other@x', '{UUID}']")  # already enabled
+        r = self.install()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("pre-enabled", r.stdout)
+        self.assertFalse([c for c in log.read_text().splitlines() if c.startswith("set")])
+
+    def test_install_migrates_old_data(self):
+        old_cfg = self.home / ".config/ai-credits"
+        old_cfg.mkdir(parents=True, mode=0o700)
+        (old_cfg / "config.toml").write_text("[general]\nwarn_pct = 61\n")
+        old_state = self.home / ".local/state/ai-credits"
+        old_state.mkdir(parents=True, mode=0o700)
+        (old_state / "history.jsonl").write_text("{}\n")
+        r = self.install()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("already exists", r.stdout)  # init-config found the moved config
+        self.assertIn("warn_pct = 61", (self.home / ".config/ai-quota/config.toml").read_text())
+        self.assertEqual((self.home / ".local/state/ai-quota/history.jsonl").read_text(), "{}\n")
+        self.assertFalse(os.path.lexists(old_cfg))
+        self.assertFalse(os.path.lexists(old_state))
+
+    def test_uninstall_removes_old_leftovers(self):
+        old_copy = self.fake_old_install()
+        other = Path(self.tmp.name) / "other-ext"
+        other.mkdir()
+        self.old_ext_link.unlink()
+        self.old_ext_link.symlink_to(other)  # foreign: kept
+        log = self.fake_gsettings(f"['{OLD_UUID}', 'other@x']")
+        r = self.uninstall()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(os.path.lexists(self.old_bin_link))
+        self.assertEqual(os.readlink(self.old_ext_link), str(other))
+        self.assertFalse(old_copy.exists())
+        self.assertEqual(sorted(p.name for p in self.old_share.iterdir()), ["backup-ai-credits-20260101000000"])
+        self.assertIn("not installed by us", r.stderr)
+        self.assertEqual(log.read_text().splitlines()[-1], "set org.gnome.shell enabled-extensions ['other@x']")
+
+
+    # ---------- macOS branch (AI_QUOTA_OS=Darwin; `defaults` is a stand-in) ----------
 
     def fake_swiftbar(self):
         plugins = Path(self.tmp.name) / "swiftbar-plugins"
@@ -316,13 +559,13 @@ class InstallSandboxTests(unittest.TestCase):
         return plugins / PLUGIN
 
     def test_darwin_installs_plugin_and_skips_gnome(self):
-        self.env["AI_CREDITS_OS"] = "Darwin"
+        self.env["AI_QUOTA_OS"] = "Darwin"
         plugin = self.fake_swiftbar()
         log = self.fake_gsettings("@as []")
         r = self.install()
         self.assertEqual(r.returncode, 0, r.stderr)
         rev = self.rev()[:12]
-        self.assertEqual(self.bin_link.resolve(), (self.share / rev / "bin/ai-credits").resolve())
+        self.assertEqual(self.bin_link.resolve(), (self.share / rev / "bin/ai-quota").resolve())
         self.assertFalse(os.path.lexists(self.ext_link))
         self.assertEqual(plugin.read_bytes(), (ROOT / "macos" / PLUGIN).read_bytes())
         self.assertTrue(os.access(plugin, os.X_OK))
@@ -334,7 +577,7 @@ class InstallSandboxTests(unittest.TestCase):
         self.assertFalse(log.exists())
 
     def test_darwin_upgrades_older_plugin_of_ours(self):
-        self.env["AI_CREDITS_OS"] = "Darwin"
+        self.env["AI_QUOTA_OS"] = "Darwin"
         plugin = self.fake_swiftbar()
         plugin.write_text(f"#!/bin/sh\n{MARKER}\nexec old-version\n")
         r = self.install()
@@ -347,7 +590,7 @@ class InstallSandboxTests(unittest.TestCase):
         self.assertFalse(plugin.exists())
 
     def test_darwin_refuses_symlinked_plugin_and_unsafe_folder(self):
-        self.env["AI_CREDITS_OS"] = "Darwin"
+        self.env["AI_QUOTA_OS"] = "Darwin"
         plugin = self.fake_swiftbar()
         target = Path(self.tmp.name) / "elsewhere.sh"
         target.write_text(f"#!/bin/sh\n{MARKER}\n")
@@ -368,6 +611,54 @@ class InstallSandboxTests(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("others can write", r.stderr)
         self.assertFalse(plugin.exists())
+
+    def test_darwin_removes_old_plugin_only_if_ours(self):
+        self.env["AI_QUOTA_OS"] = "Darwin"
+        plugin = self.fake_swiftbar()
+        old = plugin.parent / OLD_PLUGIN
+        old.write_text(f"#!/bin/sh\n{OLD_MARKER}\n")
+        r = self.install()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(old.exists())
+        self.assertTrue(plugin.exists())
+        old.write_text("#!/bin/sh\necho mine\n")  # someone else's file of that name
+        r = self.install()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(old.read_text(), "#!/bin/sh\necho mine\n")
+        self.assertIn("not ours", r.stderr)
+        old.unlink()
+        target = Path(self.tmp.name) / "old-elsewhere.sh"
+        target.write_text(f"#!/bin/sh\n{OLD_MARKER}\n")
+        old.symlink_to(target)  # a symlink is never ours, even with the marker
+        r = self.install()
+        self.assertTrue(os.path.islink(old))
+        self.assertIn("is a symlink", r.stderr)
+        # uninstall: the old plugin of ours goes too, by the same rules.
+        old.unlink()
+        old.write_text(f"#!/bin/sh\n{OLD_MARKER}\n")
+        r = self.uninstall()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(old.exists())
+        self.assertFalse(plugin.exists())
+
+    def test_darwin_unsafe_folder_keeps_old_plugin(self):
+        self.env["AI_QUOTA_OS"] = "Darwin"
+        plugin = self.fake_swiftbar()
+        old = plugin.parent / OLD_PLUGIN
+        old.write_text(f"#!/bin/sh\n{OLD_MARKER}\n")
+        plugin.write_text(f"#!/bin/sh\n{MARKER}\n")
+        plugin.parent.chmod(0o777)
+        try:
+            r = self.install()
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertTrue(old.exists())
+            r = self.uninstall()
+        finally:
+            plugin.parent.chmod(0o700)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("others can write", r.stderr)
+        self.assertTrue(old.exists())
+        self.assertTrue(plugin.exists())
 
     def test_old_python_refused_up_front(self):
         old = self.shims / "python3"
@@ -396,7 +687,7 @@ class InstallSandboxTests(unittest.TestCase):
                     self.assertIn(" -I ", line + " ", f"{script}: {line.strip()}")
 
     def test_darwin_leaves_foreign_plugin(self):
-        self.env["AI_CREDITS_OS"] = "Darwin"
+        self.env["AI_QUOTA_OS"] = "Darwin"
         plugin = self.fake_swiftbar()
         plugin.write_text("#!/bin/sh\necho mine\n")
         r = self.install("--dev")
@@ -409,7 +700,7 @@ class InstallSandboxTests(unittest.TestCase):
         self.assertIn("left in place", r.stderr)
 
     def test_darwin_without_swiftbar(self):
-        self.env["AI_CREDITS_OS"] = "Darwin"
+        self.env["AI_QUOTA_OS"] = "Darwin"
         r = self.install()
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("brew install --cask swiftbar", r.stderr)

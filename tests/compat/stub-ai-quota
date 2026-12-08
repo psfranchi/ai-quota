@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Stand-in for `ai-credits` inside the GNOME compat container.
+"""Stand-in for `ai-quota` inside the GNOME compat container.
 
 Prints fixture snapshots from fixtures/ (times written as "@+2h", "@-30m",
 "@now" are made relative to now). It never reads credentials and never uses
@@ -13,7 +13,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 
 FIXTURES = os.environ.get("AIC_FIXTURES", "/src/compat/fixtures")
-STATE = os.path.join(os.environ.get("XDG_CACHE_HOME", os.path.expanduser("~/.cache")), "ai-credits-stub")
+STATE = os.path.join(os.environ.get("XDG_CACHE_HOME", os.path.expanduser("~/.cache")), "ai-quota-stub")
 OFFSET = re.compile(r"@(now|([+-]\d+)([smhd]))")
 UNITS = {"s": "seconds", "m": "minutes", "h": "hours", "d": "days"}
 SETTINGS = {
@@ -78,7 +78,7 @@ def main(argv):
     if args[:2] == ["config", "set"] and len(args) == 4:
         name, raw = args[2], args[3]
         if name not in SETTINGS:
-            print(f"ai-credits: config set: {name} cannot be set here", file=sys.stderr)
+            print(f"ai-quota: config set: {name} cannot be set here", file=sys.stderr)
             return 2
         try:
             value = json.loads(raw)
@@ -90,7 +90,7 @@ def main(argv):
             json.dump(values, f)
         print(f"{name} = {raw}")
         return 0
-    print(f"stub ai-credits: unsupported arguments: {' '.join(argv)}", file=sys.stderr)
+    print(f"stub ai-quota: unsupported arguments: {' '.join(argv)}", file=sys.stderr)
     return 2
 
 

@@ -1,7 +1,7 @@
-// AI Credits — GNOME Shell top-bar indicator.
+// AI Quota — GNOME Shell top-bar indicator.
 //
 // Security model: this extension never opens credential files or talks to the
-// network. It only runs the local `ai-credits json` command and renders the
+// network. It only runs the local `ai-quota json` command and renders the
 // percentages it prints. It watches config.toml for changes (never reading it)
 // so edits from the preferences window apply within seconds.
 
@@ -20,11 +20,11 @@ import {PACKAGE_VERSION} from 'resource:///org/gnome/shell/misc/config.js';
 
 const BAR_WIDTH = 140;
 const MINI_BAR_WIDTH = 28;
-const CONFIG_FILE = GLib.build_filenamev([GLib.get_user_config_dir(), 'ai-credits', 'config.toml']);
+const CONFIG_FILE = GLib.build_filenamev([GLib.get_user_config_dir(), 'ai-quota', 'config.toml']);
 const CONFIG_DEBOUNCE_SECONDS = 2;
 // A forced refresh (bypassing the CLI's min_fetch_seconds) at most this often.
 const FORCE_MIN_INTERVAL_MS = 60e3;
-const STATE_FILE = GLib.build_filenamev([GLib.get_user_cache_dir(), 'ai-credits', 'notified.json']);
+const STATE_FILE = GLib.build_filenamev([GLib.get_user_cache_dir(), 'ai-quota', 'notified.json']);
 const CLI_TIMEOUT_SECONDS = 45;
 // Forget notification state for windows not seen for this long (e.g. no reset time).
 const STATE_MAX_AGE_MS = 8 * 86400e3;
@@ -44,11 +44,11 @@ const SHELL_MAJOR = Number.parseInt(String(PACKAGE_VERSION).split('.')[0], 10) |
 // arguments and showNotification().
 function trayNotify(title, body) {
     if (SHELL_MAJOR >= 46) {
-        const source = new MessageTray.Source({title: 'AI Credits', iconName: 'dialog-information-symbolic'});
+        const source = new MessageTray.Source({title: 'AI Quota', iconName: 'dialog-information-symbolic'});
         Main.messageTray.add(source);
         source.addNotification(new MessageTray.Notification({source, title, body}));
     } else {
-        const source = new MessageTray.Source('AI Credits', 'dialog-information-symbolic');
+        const source = new MessageTray.Source('AI Quota', 'dialog-information-symbolic');
         Main.messageTray.add(source);
         source.showNotification(new MessageTray.Notification(source, title, body));
     }
@@ -69,10 +69,10 @@ function verticalBox(props = {}) {
 }
 
 function findCli() {
-    const local = GLib.build_filenamev([GLib.get_home_dir(), '.local', 'bin', 'ai-credits']);
+    const local = GLib.build_filenamev([GLib.get_home_dir(), '.local', 'bin', 'ai-quota']);
     if (GLib.file_test(local, GLib.FileTest.IS_EXECUTABLE))
         return local;
-    return GLib.find_program_in_path('ai-credits');
+    return GLib.find_program_in_path('ai-quota');
 }
 
 function countdown(iso) {
@@ -118,7 +118,7 @@ function paceText(p) {
 // Same threshold as the CLI (render.SHOW_UNLOGGED_PCT).
 const SHOW_UNLOGGED_PCT = 5;
 
-// "of logged use: ai_credits 62% · notes 25%": shares of the usage logged on
+// "of logged use: ai_quota 62% · notes 25%": shares of the usage logged on
 // this machine, from the CLI's local log breakdown (the extension reads no
 // logs itself). Web, desktop and other machines aren't in those logs; the
 // CLI's coverage estimate adds " — unlogged ~35% (web/cloud/other machine)"
@@ -141,7 +141,7 @@ function topText(top, coverage) {
 
 // The newest weekly report of a provider (p.last_report), if well-formed and
 // recent: a report of a week that ended over 8 days ago is not "last week"
-// (`ai-credits report` still prints it, with its dates).
+// (`ai-quota report` still prints it, with its dates).
 function lastReport(p) {
     const r = p.last_report;
     if (!isPlainObject(r) || typeof r.id !== 'string' || typeof r.final_pct !== 'number')
@@ -161,7 +161,7 @@ function lastWeekText(r) {
 const Indicator = GObject.registerClass(
 class Indicator extends PanelMenu.Button {
     _init(ext) {
-        super._init(0.5, 'AI Credits');
+        super._init(0.5, 'AI Quota');
         this._ext = ext;
         this._snap = null;
         this._busy = false;
@@ -213,7 +213,7 @@ class Indicator extends PanelMenu.Button {
             this._lastForce = Date.now();
         const cli = findCli();
         if (!cli) {
-            this._error = 'ai-credits CLI not found. Run ./install.sh in the project folder.';
+            this._error = 'ai-quota CLI not found. Run ./install.sh in the project folder.';
             this._render();
             return;
         }
@@ -225,7 +225,7 @@ class Indicator extends PanelMenu.Button {
                 Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE);
         } catch (e) {
             this._busy = false;
-            this._error = `Cannot start ai-credits: ${e.message}`;
+            this._error = `Cannot start ai-quota: ${e.message}`;
             this._render();
             return;
         }
@@ -255,8 +255,8 @@ class Indicator extends PanelMenu.Button {
                 }
                 if (!isPlainObject(snap) || !Array.isArray(snap.providers)) {
                     const msg = p.get_if_signaled()
-                        ? `ai-credits timed out after ${CLI_TIMEOUT_SECONDS} s`
-                        : (err || '').trim().split('\n').pop() || 'ai-credits failed';
+                        ? `ai-quota timed out after ${CLI_TIMEOUT_SECONDS} s`
+                        : (err || '').trim().split('\n').pop() || 'ai-quota failed';
                     throw new Error(msg);
                 }
                 this._error = null;
@@ -264,7 +264,7 @@ class Indicator extends PanelMenu.Button {
                 try {
                     this._handleAlerts(this._snap, snap);
                 } catch (e) {
-                    console.warn(`ai-credits: alerts failed: ${e.message}`);
+                    console.warn(`ai-quota: alerts failed: ${e.message}`);
                 }
                 this._snap = snap;
                 const iv = Math.max(60, snap.settings?.refresh_seconds ?? 300);
@@ -274,7 +274,7 @@ class Indicator extends PanelMenu.Button {
                 }
             } catch (e) {
                 this._error = e.message;
-                console.warn(`ai-credits: refresh failed: ${e.message}`);
+                console.warn(`ai-quota: refresh failed: ${e.message}`);
             }
             this._render();
             if (this._pending) {
@@ -304,7 +304,7 @@ class Indicator extends PanelMenu.Button {
             });
         } catch (e) {
             this._monitor = null;
-            console.warn(`ai-credits: cannot watch config.toml: ${e.message}`);
+            console.warn(`ai-quota: cannot watch config.toml: ${e.message}`);
         }
     }
 
@@ -344,7 +344,7 @@ class Indicator extends PanelMenu.Button {
                 Gio.FileCreateFlags.PRIVATE | Gio.FileCreateFlags.REPLACE_DESTINATION, null);
             file.set_attribute_uint32('unix::mode', 0o600, Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, null);
         } catch (e) {
-            console.warn(`ai-credits: cannot save notification state: ${e.message}`);
+            console.warn(`ai-quota: cannot save notification state: ${e.message}`);
         }
     }
 
@@ -356,7 +356,7 @@ class Indicator extends PanelMenu.Button {
             }
             trayNotify(title, body);
         } catch (e) {
-            console.warn(`ai-credits: notify failed: ${e.message}`);
+            console.warn(`ai-quota: notify failed: ${e.message}`);
         }
     }
 
@@ -384,7 +384,7 @@ class Indicator extends PanelMenu.Button {
                         ? ` (${r.vs_prev >= 0 ? '+' : ''}${Math.round(r.vs_prev)} vs the week before)` : '';
                     this._notify(`${p.name} last week: ${Math.round(r.final_pct)}% used${peak}`,
                         `${r.hit_limit === true ? 'Hit the limit' : 'Did not hit the limit'}${vs}. ` +
-                        'Details: ai-credits report');
+                        'Details: ai-quota report');
                 }
                 // Recorded even when switched off, so enabling it later doesn't announce an old report.
                 this._notified[key] = {seen: now, report: true};
@@ -596,7 +596,7 @@ class Indicator extends PanelMenu.Button {
                     try {
                         Gio.AppInfo.launch_default_for_uri(url, null);
                     } catch (e) {
-                        console.warn(`ai-credits: ${e.message}`);
+                        console.warn(`ai-quota: ${e.message}`);
                     }
                 });
             }
@@ -663,7 +663,7 @@ class Indicator extends PanelMenu.Button {
     }
 });
 
-export default class AiCreditsExtension extends Extension {
+export default class AiQuotaExtension extends Extension {
     enable() {
         this._indicator = new Indicator(this);
         Main.panel.addToStatusArea(this.uuid, this._indicator, 0, 'right');

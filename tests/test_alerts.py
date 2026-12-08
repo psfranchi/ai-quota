@@ -16,8 +16,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _guard  # noqa: E402,F401  (no real Keychain / osascript / network in tests)
 
-from ai_credits import alerts, paths  # noqa: E402
-from ai_credits.model import iso, utcnow  # noqa: E402
+from ai_quota import alerts, paths  # noqa: E402
+from ai_quota.model import iso, utcnow  # noqa: E402
 
 NOW_MS = time.time() * 1000
 RESET = iso(utcnow() + timedelta(hours=2))
@@ -219,7 +219,7 @@ class DeliverTests(unittest.TestCase):
         self.assertEqual(argv[0], "/usr/bin/osascript")
         script = [argv[i + 1] for i, a in enumerate(argv[:-3]) if a == "-e"]
         self.assertEqual(tuple(script), alerts.APPLESCRIPT)
-        self.assertEqual(argv[-3:], ["ai-credits", title, "-eend run"])
+        self.assertEqual(argv[-3:], ["ai-quota", title, "-eend run"])
         self.assertFalse(any("touch" in line for line in script))
         self.assertNotIn("shell", run.call_args.kwargs)
 

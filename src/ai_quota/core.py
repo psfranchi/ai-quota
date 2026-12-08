@@ -301,7 +301,7 @@ def collect(cfg: dict, force: bool = False) -> dict:
                 cached = _load_cache()
                 if cached:
                     return _from_cache(cached, cfg)
-                return _unavailable(enabled, cfg, utcnow(), "another ai-credits fetch is still running")
+                return _unavailable(enabled, cfg, utcnow(), "another ai-quota fetch is still running")
         return _collect_locked(cfg, force, enabled)
     finally:
         os.close(fd)  # also releases the flock

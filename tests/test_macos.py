@@ -20,9 +20,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _guard  # noqa: E402,F401  (no real Keychain / osascript / network in tests)
 
-from ai_credits import alerts, cli, config, core, creds, http as aic_http, render  # noqa: E402
-from ai_credits.model import iso, utcnow  # noqa: E402
-from ai_credits.providers import claude  # noqa: E402
+from ai_quota import alerts, cli, config, core, creds, http as aic_http, render  # noqa: E402
+from ai_quota.model import iso, utcnow  # noqa: E402
+from ai_quota.providers import claude  # noqa: E402
 
 COMPAT_FIXTURES = Path(__file__).parent / "compat" / "fixtures"
 SERVICE = "Claude Code-credentials"
@@ -170,7 +170,7 @@ class ClaudeKeychainTests(TempHome):
 
 
 def resolve(v):
-    """Compat fixture times ("@+2h") relative to now (same as tests/compat/stub-ai-credits)."""
+    """Compat fixture times ("@+2h") relative to now (same as tests/compat/stub-ai-quota)."""
     if isinstance(v, dict):
         return {k: resolve(x) for k, x in v.items()}
     if isinstance(v, list):
@@ -187,8 +187,8 @@ def compat_fixture(name):
 
 ALLOWED_PARAMS = {"color", "font", "size", "bash", "terminal", "refresh", "param1", "param2", "param3",
                   "param4", "emojize", "symbolize"}
-CLI_ARGV = ["/opt/homebrew/bin/python3", "/Users/x/.local/bin/ai-credits"]
-CONFIG_FILE = "/Users/x/.config/ai-credits/config.toml"
+CLI_ARGV = ["/opt/homebrew/bin/python3", "/Users/x/.local/bin/ai-quota"]
+CONFIG_FILE = "/Users/x/.config/ai-quota/config.toml"
 
 
 def sb_lines(snap):
@@ -312,7 +312,7 @@ class SwiftBarTests(unittest.TestCase):
         self.assertEqual([render.js_round(x) for x in (82.5, 0.5, 1.5, 2.4, -0.5)], [83, 1, 2, 2, 0])
 
     def test_unsafe_paths_drop_the_action(self):
-        out = render.swiftbar(compat_fixture("normal"), ["/usr/bin/python3", '/Users/a"b/ai-credits'],
+        out = render.swiftbar(compat_fixture("normal"), ["/usr/bin/python3", '/Users/a"b/ai-quota'],
                               "/Users/a b/config.toml")
         self.assertNotIn("Refresh now", out)
         self.assertIn('param2="/Users/a b/config.toml"', out)
@@ -419,7 +419,7 @@ class DeadlineTests(TempHome):
 
     def test_gnome_extension_budget_unchanged(self):
         # The extension kills the CLI after 45 s; without the Keychain the CLI must finish first.
-        js = (Path(__file__).resolve().parents[1] / "extension/ai-credits@local/extension.js").read_text()
+        js = (Path(__file__).resolve().parents[1] / "extension/ai-quota@psfranchi.github.io/extension.js").read_text()
         kill = int(re.search(r"CLI_TIMEOUT_SECONDS = (\d+)", js).group(1))
         self.assertLess(core.FETCH_DEADLINE_SECONDS, kill)
 
@@ -430,7 +430,7 @@ class CompatFixtureShapeTests(TempHome):
     def real_snapshot(self):
         def fake(pid):
             def fetch(_cfg):
-                from ai_credits.model import ProviderResult, Window
+                from ai_quota.model import ProviderResult, Window
                 r = ProviderResult(id=pid, name=pid.title(), fetched_at=iso(utcnow()))
                 r.windows = [Window(id="session", label="5h", used_pct=10.0,
                                     resets_at=iso(utcnow() + timedelta(hours=2)), window_seconds=18000)]

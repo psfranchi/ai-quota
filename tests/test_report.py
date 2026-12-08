@@ -17,8 +17,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _guard  # noqa: E402,F401  (no real Keychain / osascript / network in tests)
 
-from ai_credits import cli, config, core, paths, render, report  # noqa: E402
-from ai_credits.model import ProviderResult, Window, iso, utcnow  # noqa: E402
+from ai_quota import cli, config, core, paths, render, report  # noqa: E402
+from ai_quota.model import ProviderResult, Window, iso, utcnow  # noqa: E402
 
 WEEK = 7 * 86400
 # Thursday 2030-01-03 12:00 UTC: the ended instance runs Thu 2029-12-27 12:00 -> Thu 2030-01-03 12:00.

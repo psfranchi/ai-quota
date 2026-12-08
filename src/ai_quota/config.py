@@ -9,7 +9,7 @@ import tomllib
 from . import creds, paths
 
 DEFAULT_TOML = """\
-# ai-credits configuration
+# ai-quota configuration
 
 [general]
 # How often the GNOME extension polls (seconds).
@@ -34,7 +34,7 @@ remind_unused = true
 remind_hours = 12
 remind_max_used_pct = 50
 # Weekly report: a notification and a "last week" menu line when a weekly
-# window resets. Reports are always recorded (see `ai-credits report`).
+# window resets. Reports are always recorded (see `ai-quota report`).
 weekly_report = true
 
 [claude]
@@ -84,7 +84,7 @@ INT_BOUNDS = {
 PANEL_STYLES = ("percent", "bars", "compact")
 MAX_NOTIFY_PCTS = 20
 
-# The only settings `ai-credits config set` (and the GNOME preferences window)
+# The only settings `ai-quota config set` (and the GNOME preferences window)
 # may change. Path settings (credentials, *_logs) stay hand-edit only.
 EDITABLE = {
     "general": ("refresh_seconds", "warn_pct", "crit_pct", "notify_pcts", "pace_alerts", "pace_warn_pct",
@@ -97,7 +97,7 @@ EDITABLE = {
 
 
 def _warn(msg: str) -> None:
-    print(f"ai-credits: config: {msg}; using the default", file=sys.stderr)
+    print(f"ai-quota: config: {msg}; using the default", file=sys.stderr)
 
 
 def _valid(section: str, key: str, value):
@@ -162,7 +162,7 @@ def init() -> bool:
     return True
 
 
-# ---------- `ai-credits config get / set` ----------
+# ---------- `ai-quota config get / set` ----------
 
 def _kind(key: str) -> dict:
     if key in INT_BOUNDS:
@@ -275,7 +275,7 @@ def _edit(text: str, section: str, key: str, value, nl: str = "\n") -> str:
 
 
 def set_value(name: str, raw: str) -> tuple[str, object]:
-    """`ai-credits config set`: validate, edit config.toml in place (comments
+    """`ai-quota config set`: validate, edit config.toml in place (comments
     kept), check the result parses to exactly the intended change, then write
     it atomically (0600). Raises ValueError and writes nothing on any problem."""
     section, key, value = parse_value(name, raw)
