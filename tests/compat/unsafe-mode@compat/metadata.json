@@ -1,0 +1,7 @@
+{
+  "uuid": "unsafe-mode@compat",
+  "name": "Compat test: unsafe mode",
+  "description": "TEST ONLY, installed solely inside the tests/compat container: turns on unsafe mode so check.sh can use org.gnome.Shell.Eval to inspect the ai-credits indicator.",
+  "shell-version": ["45", "46", "47", "48", "49", "50", "51"],
+  "version": 1
+}

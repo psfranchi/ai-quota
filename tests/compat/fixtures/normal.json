@@ -1,0 +1,122 @@
+{
+ "version": 1,
+ "generated_at": "@now",
+ "from_cache": false,
+ "providers": [
+  {
+   "id": "claude",
+   "name": "Claude",
+   "status": "ok",
+   "plan": "Pro",
+   "error": null,
+   "hint": null,
+   "usage_url": null,
+   "windows": [
+    {
+     "id": "session",
+     "label": "5h",
+     "used_pct": 22.0,
+     "resets_at": "@+3h",
+     "window_seconds": 18000,
+     "pace": {
+      "status": "ok",
+      "projected_pct": 55.0,
+      "eta_full": null
+     },
+     "remind": null,
+     "severity": "normal",
+     "trend": "▁▂▃▄",
+     "trend_text": "+6% in 24h"
+    },
+    {
+     "id": "weekly",
+     "label": "7d",
+     "used_pct": 31.0,
+     "resets_at": "@+4d",
+     "window_seconds": 604800,
+     "pace": {
+      "status": "ok",
+      "projected_pct": 55.0,
+      "eta_full": null
+     },
+     "remind": null,
+     "severity": "normal",
+     "trend": "▁▂▃▄",
+     "trend_text": "+6% in 24h"
+    }
+   ],
+   "extras": {
+    "extra_usage": {
+     "used": 1.5,
+     "limit": 50.0,
+     "currency": "USD",
+     "utilization": 3.0
+    }
+   },
+   "fetched_at": "@now",
+   "stale": false,
+   "severity": "normal"
+  },
+  {
+   "id": "codex",
+   "name": "Codex",
+   "status": "ok",
+   "plan": "Plus",
+   "error": null,
+   "hint": null,
+   "usage_url": null,
+   "windows": [
+    {
+     "id": "session",
+     "label": "5h",
+     "used_pct": 4.0,
+     "resets_at": "@+2h",
+     "window_seconds": 18000,
+     "pace": null,
+     "remind": null,
+     "severity": "normal",
+     "trend": "▁▂▃▄",
+     "trend_text": "+6% in 24h"
+    },
+    {
+     "id": "weekly",
+     "label": "wk",
+     "used_pct": 12.0,
+     "resets_at": "@+5d",
+     "window_seconds": 604800,
+     "pace": null,
+     "remind": null,
+     "severity": "normal",
+     "trend": "▁▂▃▄",
+     "trend_text": "+6% in 24h"
+    }
+   ],
+   "extras": {
+    "credits": {
+     "balance": "5",
+     "unlimited": false
+    },
+    "reset_credits": 2
+   },
+   "fetched_at": "@now",
+   "stale": false,
+   "severity": "normal"
+  }
+ ],
+ "worst_pct": 31.0,
+ "severity": "normal",
+ "settings": {
+  "refresh_seconds": 300,
+  "warn_pct": 75,
+  "crit_pct": 90,
+  "notify_pcts": [
+   75,
+   90,
+   100
+  ],
+  "pace_alerts": true,
+  "remind_unused": true,
+  "weekly_report": true,
+  "panel_style": "percent"
+ }
+}

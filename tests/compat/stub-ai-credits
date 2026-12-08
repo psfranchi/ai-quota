@@ -1,0 +1,98 @@
+#!/usr/bin/python3
+"""Stand-in for `ai-credits` inside the GNOME compat container.
+
+Prints fixture snapshots from fixtures/ (times written as "@+2h", "@-30m",
+"@now" are made relative to now). It never reads credentials and never uses
+the network. `config get/set` keep their values in a temp JSON file, so the
+preferences window can round-trip. Every call is logged to calls.log (argv only).
+"""
+import json
+import os
+import re
+import sys
+from datetime import datetime, timedelta, timezone
+
+FIXTURES = os.environ.get("AIC_FIXTURES", "/src/compat/fixtures")
+STATE = os.path.join(os.environ.get("XDG_CACHE_HOME", os.path.expanduser("~/.cache")), "ai-credits-stub")
+OFFSET = re.compile(r"@(now|([+-]\d+)([smhd]))")
+UNITS = {"s": "seconds", "m": "minutes", "h": "hours", "d": "days"}
+SETTINGS = {
+    "general.refresh_seconds": {"value": 300, "type": "int", "min": 30, "max": 86400},
+    "general.warn_pct": {"value": 75, "type": "int", "min": 0, "max": 1000},
+    "general.crit_pct": {"value": 90, "type": "int", "min": 0, "max": 1000},
+    "general.notify_pcts": {"value": [75, 90, 100], "type": "list", "min": 0, "max": 1000},
+    "general.pace_alerts": {"value": True, "type": "bool"},
+    "general.pace_warn_pct": {"value": 85, "type": "int", "min": 1, "max": 100},
+    "general.remind_unused": {"value": True, "type": "bool"},
+    "general.remind_hours": {"value": 12, "type": "int", "min": 1, "max": 72},
+    "general.remind_max_used_pct": {"value": 50, "type": "int", "min": 0, "max": 100},
+    "general.weekly_report": {"value": True, "type": "bool"},
+    "claude.enabled": {"value": True, "type": "bool"},
+    "codex.enabled": {"value": True, "type": "bool"},
+    "breakdown.enabled": {"value": True, "type": "bool"},
+    "gnome.panel_style": {"value": "percent", "type": "enum", "choices": ["percent", "bars", "compact"]},
+}
+
+
+def when(text):
+    now = datetime.now(timezone.utc)
+    m = OFFSET.fullmatch(text)
+    if m.group(1) == "now":
+        return now.isoformat(timespec="seconds")
+    return (now + timedelta(**{UNITS[m.group(3)]: int(m.group(2))})).isoformat(timespec="seconds")
+
+
+def resolve(v):
+    if isinstance(v, dict):
+        return {k: resolve(x) for k, x in v.items()}
+    if isinstance(v, list):
+        return [resolve(x) for x in v]
+    if isinstance(v, str) and OFFSET.fullmatch(v):
+        return when(v)
+    return v
+
+
+def read(name, default):
+    try:
+        with open(os.path.join(STATE, name)) as f:
+            return f.read().strip() if default is None else json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+def main(argv):
+    os.makedirs(STATE, exist_ok=True)
+    with open(os.path.join(STATE, "calls.log"), "a") as f:
+        f.write(" ".join(argv) + "\n")
+    args = [a for a in argv if a not in ("--force", "-f")]
+    if args == ["json"]:
+        name = read("fixture", None) or "normal"
+        with open(os.path.join(FIXTURES, f"{name}.json")) as f:
+            print(json.dumps(resolve(json.load(f)), indent=1))
+        return 0
+    if args[:2] == ["config", "get"]:
+        values = read("config.json", {})
+        settings = {k: {**spec, "value": values.get(k, spec["value"])} for k, spec in SETTINGS.items()}
+        print(json.dumps({"settings": settings}))
+        return 0
+    if args[:2] == ["config", "set"] and len(args) == 4:
+        name, raw = args[2], args[3]
+        if name not in SETTINGS:
+            print(f"ai-credits: config set: {name} cannot be set here", file=sys.stderr)
+            return 2
+        try:
+            value = json.loads(raw)
+        except ValueError:
+            value = raw
+        values = read("config.json", {})
+        values[name] = value
+        with open(os.path.join(STATE, "config.json"), "w") as f:
+            json.dump(values, f)
+        print(f"{name} = {raw}")
+        return 0
+    print(f"stub ai-credits: unsupported arguments: {' '.join(argv)}", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

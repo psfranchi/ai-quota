@@ -4,6 +4,10 @@ This module never writes, refreshes or copies credential files. If a token is
 expired we report it and tell the user to run the official CLI, which
 refreshes its own login. That way a bug here can never corrupt or leak a
 refresh token.
+
+On macOS Claude Code keeps its login in the Keychain. That item is read only
+through `/usr/bin/security find-generic-password -s <service> -w` (argv, no
+shell); its output stays in memory and is never logged, cached or printed.
 """
 
 from __future__ import annotations
@@ -13,6 +17,7 @@ import json
 import os
 import re
 import stat
+import subprocess
 from pathlib import Path
 
 
@@ -44,6 +49,53 @@ def read_json_file(path: Path) -> dict:
         raise CredentialError(f"{path} is not valid JSON") from None
     if not isinstance(data, dict):
         raise CredentialError(f"{path} has an unexpected shape")
+    return data
+
+
+KEYCHAIN_PREFIX = "keychain:"
+SECURITY_BIN = "/usr/bin/security"
+SERVICE_RE = re.compile(r"[A-Za-z0-9 ._-]{1,128}")
+# Long enough for a person to answer the macOS "allow access" prompt. core
+# extends its fetch deadline by this much when a provider reads the Keychain.
+KEYCHAIN_TIMEOUT_SECONDS = 60
+KEYCHAIN_DENIED = "Keychain access denied or item missing"
+
+
+def keychain_service(source) -> str | None:
+    """The Keychain service name of a `keychain:<service>` credentials setting, else None."""
+    if isinstance(source, str) and source.startswith(KEYCHAIN_PREFIX):
+        return source[len(KEYCHAIN_PREFIX):]
+    return None
+
+
+def valid_service(service) -> bool:
+    return isinstance(service, str) and SERVICE_RE.fullmatch(service) is not None
+
+
+def read_keychain(service: str) -> dict:
+    """Read a JSON credentials item from the macOS login Keychain, read-only.
+
+    Errors are generic on purpose: stdout/stderr of `security` are never put
+    in a message, since either could hold (part of) the secret."""
+    if not valid_service(service):
+        raise CredentialError("invalid Keychain service name")
+    env = {"PATH": "/usr/bin:/bin", "LANG": "C", "HOME": os.path.expanduser("~")}
+    try:
+        proc = subprocess.run([SECURITY_BIN, "find-generic-password", "-s", service, "-w"],
+                              stdin=subprocess.DEVNULL, capture_output=True, env=env,
+                              timeout=KEYCHAIN_TIMEOUT_SECONDS, check=False)
+    except subprocess.TimeoutExpired:
+        raise CredentialError("Keychain access timed out") from None
+    except OSError:
+        raise CredentialError(f"cannot run {SECURITY_BIN}") from None
+    if proc.returncode != 0:
+        raise CredentialError(KEYCHAIN_DENIED)
+    try:
+        data = json.loads(proc.stdout[:1_000_000])
+    except ValueError:
+        raise CredentialError("Keychain item is not valid JSON") from None
+    if not isinstance(data, dict):
+        raise CredentialError("Keychain item has an unexpected shape")
     return data
 
 

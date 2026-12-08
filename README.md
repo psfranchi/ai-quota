@@ -4,6 +4,13 @@ Your own Claude + Codex usage meter for the GNOME top bar, terminal, tmux, wayba
 the Claude Code statusline. It was inspired by wilfison/ai-usagebar and written from
 scratch so you can audit every line that touches your credentials.
 
+## Supported platforms
+| platform | UI | checked by |
+|---|---|---|
+| GNOME Shell 45–51 | top-bar extension + preferences window | verified with `tests/compat/run.sh` before each release (headless shell per version, see below) |
+| macOS (Python 3.11+) | SwiftBar menu bar plugin + notifications | **beta**: built and unit-tested (including a macOS CI job on `macos-14`), not yet verified on a real Mac |
+| any Linux / macOS terminal | `status`, `line`, `waybar`, `statusline` | unit tests |
+
 ## Install
 ```sh
 ./install.sh          # pinned copy of the committed HEAD, no sudo, no downloads
@@ -12,7 +19,7 @@ ai-credits            # terminal view
 ai-credits doctor     # shows exactly what is read, written and contacted
 ```
 
-`./install.sh` copies the **committed** `bin/`, `src/` and `extension/` (via `git archive HEAD`)
+`./install.sh` copies the **committed** `bin/`, `src/`, `extension/` and `macos/` (via `git archive HEAD`)
 to `~/.local/share/ai-credits/<rev>/` and links `~/.local/bin/ai-credits` and the GNOME
 extension to that copy. Uncommitted edits are refused ("commit first"), so nothing in the
 working tree runs with access to your credentials until you commit and reinstall.
@@ -21,6 +28,37 @@ working tree runs with access to your credentials until you commit and reinstall
 `./install.sh --dev` links the working tree directly instead (every edit is live; meant for
 development only). `./uninstall.sh` removes the links, the installed copies and the
 extension from GNOME's enabled list.
+
+### macOS
+**Beta:** built and unit-tested (including a macOS CI job), not yet verified on a real Mac.
+```sh
+brew install python                # ai-credits needs Python 3.11+ (macOS's own python3 is older)
+brew install --cask swiftbar       # menu bar host; pick a plugin folder on first start
+./install.sh                       # links ~/.local/bin/ai-credits, copies the SwiftBar plugin
+ai-credits doctor
+```
+On macOS `./install.sh` skips every GNOME step and copies `macos/ai-credits.5m.sh` into SwiftBar's
+plugin folder (refresh every 5 minutes). That plugin only runs `ai-credits swiftbar`, which prints
+the menu (same rows as the GNOME menu; the title follows `[gnome] panel_style`) and sends due
+alerts as macOS notifications (`ai-credits notify` does only the latter, e.g. from cron).
+`./uninstall.sh` removes the plugin only if it is ours (a regular file with the ai-credits marker
+line); `./install.sh` replaces an older version of ours but never a symlink or someone else's file,
+and refuses a plugin folder that others can write to.
+
+Notifications go through `/usr/bin/osascript`, so macOS lists them under **Script Editor**. On
+macOS 14+ you may need to allow notifications for Script Editor in System Settings →
+Notifications; until then they are not shown (and are retried on the next refresh).
+
+**Claude login in the Keychain.** Claude Code on macOS keeps its login in the Keychain item
+"Claude Code-credentials", not in `~/.claude/.credentials.json`. When that file is missing,
+ai-credits reads the item with `/usr/bin/security find-generic-password -s "Claude Code-credentials" -w`
+(or set `credentials = "keychain:<service>"` under `[claude]`). macOS then asks whether to allow
+access: **Allow** asks again on every refresh; **Always Allow** stops the prompts but lets *any*
+program running as you read that item via `security`, so decide with that in mind. A refresh
+waits up to 60 s for your answer; if the very first prompt takes longer, that one refresh shows
+an error and the next one asks again. The item's
+content stays in memory only: never logged, cached, written or printed. Codex uses
+`~/.codex/auth.json` on macOS as well (Codex's keyring storage mode is not supported yet).
 
 ## Upgrading
 ```sh
@@ -42,6 +80,8 @@ Wayland: log out and back in after an upgrade that changes the extension. See `C
 | `ai-credits breakdown [--window 5h\|week]` | estimated share of each window per project and model, plus the unlogged part |
 | `ai-credits report [--provider claude\|codex] [--all]` | weekly report of the last ended weekly window |
 | `ai-credits config get` / `config set SECTION.KEY VALUE` | read / change the settings the preferences window offers |
+| `ai-credits swiftbar` | macOS SwiftBar plugin output (also sends due notifications) |
+| `ai-credits notify` | send due usage alerts as macOS notifications (no-op elsewhere) |
 | `ai-credits --force …` / `ai-credits json --force` | skip the 60 s cache |
 
 Claude Code status line, in `~/.claude/settings.json`:
@@ -51,13 +91,16 @@ Claude Code status line, in `~/.claude/settings.json`:
 
 ## Security model
 - **Read-only credentials.** It reads `~/.claude/.credentials.json` and `~/.codex/auth.json`
-  read-only and never refreshes, rewrites or copies them. If a login expires, it says so; run
+  read-only and never refreshes, rewrites or copies them. On macOS the Claude login may instead
+  come from the Keychain, read only via `/usr/bin/security` (argv, no shell) and kept in memory. If a login expires, it says so; run
   `claude` or `codex` once and the official CLI refreshes the token itself.
 - **Host allowlist.** It contacts only `api.anthropic.com` and `chatgpt.com`, over HTTPS with
   verified TLS. **Redirects are refused**, so a token can't be forwarded elsewhere.
 - **Zero third-party dependencies.** Only the Python standard library and GNOME's own libraries.
 - **The extension never sees a token.** The GNOME extension only runs `ai-credits json`; its
-  preferences window only runs `ai-credits config get/set`.
+  preferences window only runs `ai-credits config get/set`. The macOS SwiftBar plugin only runs
+  `ai-credits swiftbar`; its menu actions run only `ai-credits` itself or `/usr/bin/open` with a
+  fixed URL or the config file, and all text in it is escaped so it can't add actions.
 - **Private local files.** The cache and history (mode 600) hold only percentages, timestamps and
   plan names. No emails or account IDs.
 - **Usage breakdown reads local session logs, read-only.** To show which project used a window,
@@ -145,6 +188,23 @@ ai-credits config set general.warn_pct 70
 ai-credits config set gnome.panel_style bars
 ```
 Credential and session-log paths are never editable from the UI; change them in `config.toml`.
+
+## GNOME compatibility tests
+`tests/compat/run.sh [45 46 …]` runs the extension in a headless GNOME Shell inside one Fedora
+container per GNOME version (map in `tests/compat/versions.sh`), with a stub `ai-credits` that
+prints fixture snapshots (no credentials, no network, your HOME is not mounted). It checks the
+extension is ACTIVE over D-Bus, feeds every fixture (normal, warning/critical, stale, expired,
+errors, coverage, last week, all three panel styles), opens the menu (via `Shell.Eval` where
+unsafe mode exists, else refreshing through `config.toml`) and the preferences window, and fails
+on any `JS ERROR`, `CRITICAL` or ai-credits log line, a non-empty indicator error or an empty
+menu. Inside the container a second, unprivileged D-Bus daemon stands in for the system bus,
+and a test-only helper extension (`tests/compat/unsafe-mode@compat`, never installed by
+`install.sh`) turns on unsafe mode for `Shell.Eval`. Log lines caused by services a container
+lacks (e.g. logind) are listed per version in `versions.sh` (never JS ERROR or ai-credits lines).
+A shell without `Shell.Eval` gives PARTIAL, not PASS: the menu was never
+opened; it fails the run unless `COMPAT_ALLOW_PARTIAL=1`. Needs `sudo apt install podman` once;
+each version's image is about 1.2–1.4 GB (about 9 GB for 45–51). Logs land in `tests/compat/out/`. It is a release blocker: the
+`shell-version` list in `metadata.json` must only name versions that PASS.
 
 ## License
 MIT, see [LICENSE](LICENSE).

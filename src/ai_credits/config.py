@@ -6,7 +6,7 @@ import re
 import sys
 import tomllib
 
-from . import paths
+from . import creds, paths
 
 DEFAULT_TOML = """\
 # ai-credits configuration
@@ -39,6 +39,8 @@ weekly_report = true
 
 [claude]
 enabled = true
+# macOS: "keychain:Claude Code-credentials" reads the login from the Keychain
+# (via /usr/bin/security). That is the default there when this file is missing.
 credentials = "~/.claude/.credentials.json"
 
 [codex]
@@ -117,6 +119,10 @@ def _valid(section: str, key: str, value):
     if key == "credentials":
         if not isinstance(value, str) or not value:
             raise ValueError(f"[{section}] {key} must be a path string")
+        service = creds.keychain_service(value)
+        if service is not None and (section != "claude" or not creds.valid_service(service)):
+            raise ValueError(f"[{section}] {key}: keychain:<service> is only for [claude], with a service"
+                             " name of letters, digits, spaces and ._-")
         return value
     if key == "panel_style":
         if value not in PANEL_STYLES:

@@ -21,7 +21,14 @@ python3 -m unittest discover -s tests -v
 python3 -m compileall -q src tests
 cp extension/ai-credits@local/extension.js /tmp/aic.mjs && node --check /tmp/aic.mjs
 cp extension/ai-credits@local/prefs.js /tmp/aic-prefs.mjs && node --check /tmp/aic-prefs.mjs
-shellcheck install.sh uninstall.sh
+shellcheck install.sh uninstall.sh macos/ai-credits.5m.sh tests/compat/*.sh
+```
+
+## GNOME compatibility matrix (local, before a release)
+
+```bash
+tests/compat/run.sh             # GNOME 45-51, one podman container each (needs: sudo apt install podman)
+tests/compat/run.sh 45 51       # chosen versions; map in tests/compat/versions.sh
 ```
 
 ## Run
@@ -31,6 +38,8 @@ shellcheck install.sh uninstall.sh
 ./bin/ai-credits json           # snapshot the extension consumes
 ./bin/ai-credits doctor         # security self-check (hosts, credential perms, written files)
 ./bin/ai-credits config get     # settings the preferences window can change
+./bin/ai-credits swiftbar       # macOS SwiftBar plugin output (alerts only sent on macOS)
+./bin/ai-credits notify         # macOS notifications (no-op elsewhere)
 ```
 
 ## Build / install
@@ -39,6 +48,7 @@ shellcheck install.sh uninstall.sh
 ./install.sh        # pinned copy of committed HEAD, linked from ~/.local/bin + GNOME extensions; Wayland: re-login to load
 ./install.sh --dev  # live symlinks to the working tree (every edit runs immediately)
 ./uninstall.sh
+# macOS: same scripts; GNOME steps skipped, SwiftBar plugin installed/removed instead
 ```
 
 ## Other

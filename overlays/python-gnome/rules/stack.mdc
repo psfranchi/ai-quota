@@ -8,18 +8,19 @@ alwaysApply: true
 ## Commands
 
 - Test: `python3 -m unittest discover -s tests -v`
-- Lint/syntax: `python3 -m compileall -q src tests`; `cp extension/ai-credits@local/extension.js /tmp/aic.mjs && node --check /tmp/aic.mjs` (same for `prefs.js`); `shellcheck install.sh uninstall.sh`
+- Lint/syntax: `python3 -m compileall -q src tests`; `cp extension/ai-credits@local/extension.js /tmp/aic.mjs && node --check /tmp/aic.mjs` (same for `prefs.js`); `shellcheck install.sh uninstall.sh macos/ai-credits.5m.sh tests/compat/*.sh`
+- GNOME compat matrix: `tests/compat/run.sh [45 46 …]` (podman, local only)
 - Run: `./bin/ai-credits --force`
 - Install: `./install.sh`
 
 ## Layout
 
-- Source: `src/ai_credits/`, `extension/ai-credits@local/`, `bin/`
-- Tests: `tests/` (+ `tests/fixtures/`)
+- Source: `src/ai_credits/`, `extension/ai-credits@local/`, `bin/`, `macos/`
+- Tests: `tests/` (+ `tests/fixtures/`, `tests/compat/`)
 
 ## Do
 
-- Keep Python stdlib-only and the extension (`extension.js`, `prefs.js`) free of network/credential access.
+- Keep Python stdlib-only and the extension (`extension.js`, `prefs.js`) and the SwiftBar plugin free of network/credential access.
 - Add a fixture + test for every provider/parse change.
 - Keep the `ai-credits json` snapshot backward compatible (bump `SCHEMA_VERSION` otherwise).
 

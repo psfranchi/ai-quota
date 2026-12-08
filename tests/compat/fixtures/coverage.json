@@ -1,0 +1,143 @@
+{
+ "version": 1,
+ "generated_at": "@now",
+ "from_cache": false,
+ "providers": [
+  {
+   "id": "claude",
+   "name": "Claude",
+   "status": "ok",
+   "plan": "Pro",
+   "error": null,
+   "hint": null,
+   "usage_url": null,
+   "windows": [
+    {
+     "id": "session",
+     "label": "5h",
+     "used_pct": 45.0,
+     "resets_at": "@+2h",
+     "window_seconds": 18000,
+     "pace": null,
+     "remind": null,
+     "severity": "normal",
+     "trend": "▁▂▃▄",
+     "trend_text": "+6% in 24h",
+     "top": [
+      {
+       "project": "alpha",
+       "family": null,
+       "share_pct": 62.0,
+       "est_pct": 20.0
+      },
+      {
+       "project": null,
+       "family": null,
+       "share_pct": 38.0,
+       "est_pct": 12.0
+      }
+     ],
+     "coverage": {
+      "logged_pct": 32.0,
+      "unlogged_pct": 9.0,
+      "unattributed_pct": 4.0
+     }
+    },
+    {
+     "id": "weekly",
+     "label": "7d",
+     "used_pct": 55.0,
+     "resets_at": "@+3d",
+     "window_seconds": 604800,
+     "pace": null,
+     "remind": null,
+     "severity": "normal",
+     "trend": "▁▂▃▄",
+     "trend_text": "+6% in 24h",
+     "coverage": {
+      "logged_pct": 30.0,
+      "unlogged_pct": 15.0,
+      "unattributed_pct": 10.0
+     }
+    }
+   ],
+   "extras": {},
+   "fetched_at": "@now",
+   "stale": false,
+   "severity": "normal",
+   "last_report": {
+    "id": "claude:weekly:2030-01-01T00:00:00+00:00",
+    "provider": "claude",
+    "start": "@-9d",
+    "end": "@-2d",
+    "final_pct": 64.0,
+    "peak_day": {
+     "day": "Thu",
+     "rise": 22.0
+    },
+    "hit_limit": false,
+    "pace_warned": true,
+    "vs_prev": 8.0,
+    "days_to_limit": null,
+    "top": [
+     {
+      "project": "alpha",
+      "share_pct": 70.0
+     },
+     {
+      "project": null,
+      "share_pct": 30.0
+     }
+    ],
+    "coverage": {
+     "logged_pct": 40.0,
+     "unlogged_pct": 20.0,
+     "unattributed_pct": 4.0
+    }
+   }
+  },
+  {
+   "id": "codex",
+   "name": "Codex",
+   "status": "ok",
+   "plan": "Plus",
+   "error": null,
+   "hint": null,
+   "usage_url": null,
+   "windows": [
+    {
+     "id": "session",
+     "label": "5h",
+     "used_pct": 5.0,
+     "resets_at": "@+2h",
+     "window_seconds": 18000,
+     "pace": null,
+     "remind": null,
+     "severity": "normal",
+     "trend": "▁▂▃▄",
+     "trend_text": "+6% in 24h"
+    }
+   ],
+   "extras": {},
+   "fetched_at": "@now",
+   "stale": false,
+   "severity": "normal"
+  }
+ ],
+ "worst_pct": 55.0,
+ "severity": "normal",
+ "settings": {
+  "refresh_seconds": 300,
+  "warn_pct": 75,
+  "crit_pct": 90,
+  "notify_pcts": [
+   75,
+   90,
+   100
+  ],
+  "pace_alerts": true,
+  "remind_unused": true,
+  "weekly_report": true,
+  "panel_style": "bars"
+ }
+}

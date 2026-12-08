@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import html
 import json
+import math
 import os
 import re
 import sys
+import unicodedata
 
 from .model import parse_iso, utcnow
 
@@ -14,12 +16,40 @@ SHOW_UNLOGGED_PCT = 5  # the UI mentions unlogged / unattributed use from this %
 
 COLORS = {"normal": "32", "warning": "33", "critical": "31", "unknown": "90"}
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+# Also dropped: format characters (bidi overrides, zero-width...) and the
+# Unicode line / paragraph separators U+2028 / U+2029, which some consumers
+# (SwiftBar, notifications) treat as line breaks.
+_STRIP_CATEGORIES = frozenset({"Cc", "Cf", "Zl", "Zp"})
+REPORT_MAX_AGE_S = 8 * 86400  # a report of a week that ended longer ago is not "last week"
 
 
 def clean(value) -> str:
-    """Backstop against terminal escape injection: strip C0/C1 control
-    characters from any text that came from an API or a cache file."""
-    return _CONTROL.sub("", str(value))
+    """Backstop against terminal escape / text injection: strip control,
+    format and line/paragraph-separator characters from any text that came
+    from an API or a cache file."""
+    text = _CONTROL.sub("", str(value))
+    if text.isascii():
+        return text
+    return "".join(ch for ch in text if unicodedata.category(ch) not in _STRIP_CATEGORIES)
+
+
+def js_round(x: float) -> int:
+    """Round half up, like JavaScript's Math.round (Python's round() is half-even)."""
+    return math.floor(x + 0.5)
+
+
+def last_report(p: dict, now_ms: float) -> dict | None:
+    """The provider's newest weekly report if well-formed and recent (extension.js lastReport)."""
+    r = p.get("last_report")
+    if not isinstance(r, dict) or not isinstance(r.get("id"), str):
+        return None
+    pct = r.get("final_pct")
+    if not isinstance(pct, (int, float)) or isinstance(pct, bool) or not math.isfinite(pct):
+        return None
+    end = parse_iso(r.get("end")) if isinstance(r.get("end"), str) else None
+    if end is None or now_ms - end.timestamp() * 1000 > REPORT_MAX_AGE_S * 1000:
+        return None
+    return r
 
 
 def _c(text: str, sev: str, enable: bool) -> str:
@@ -238,3 +268,197 @@ def statusline(snap: dict) -> str:
             txt += " login?"
         out.append(_c(txt, p["severity"], True))
     return " │ ".join(out) or _c("AI –", "unknown", True)
+
+
+# ---------- macOS: SwiftBar menu bar plugin ----------
+
+SPARK = "▁▂▃▄▅▆▇█"
+SWIFTBAR_COLORS = {"warning": "#c88800", "critical": "#e01b24"}
+# Usage pages and their menu labels are fixed per provider id (like the GNOME
+# extension); URLs and names from the snapshot are never used for them.
+USAGE_PAGES = {
+    "claude": ("Claude", "https://claude.ai/settings/usage"),
+    "codex": ("Codex", "https://chatgpt.com/codex/settings/usage"),
+}
+_LEADING_DASHES = re.compile(r"^-+")
+# Characters a fixed action argument (path, URL, option) may contain; anything
+# else and the action is left out rather than escaped.
+_SB_VALUE = re.compile(r"[A-Za-z0-9/._+@%,:~ -]+")
+
+
+def _sb(text) -> str:
+    """Untrusted text for one SwiftBar line: no control characters (so no
+    newline can start a new line), no "|" (which starts the `| param=` part)
+    and no leading "-" (which would make it a separator or submenu line)."""
+    s = clean(text).replace("|", "│")
+    return _LEADING_DASHES.sub(lambda m: "‐" * len(m.group()), s)
+
+
+def _sb_value(v: str) -> str | None:
+    """A fixed parameter value (a path or URL we chose), quoted if it holds a
+    space. None if it has any character outside the allowlist, in which case
+    the action is left out."""
+    if not isinstance(v, str) or not _SB_VALUE.fullmatch(v):
+        return None
+    return f'"{v}"' if " " in v else v
+
+
+def _sb_line(text, depth: int = 0, **params) -> str:
+    """One SwiftBar line: `--`*depth for submenus, the escaped text, then our
+    own params. `:name:` emoji / SF Symbol shortcodes in the text stay literal."""
+    params = {**params, "emojize": False, "symbolize": False}
+    parts = []
+    for k, v in params.items():
+        if v is None:
+            continue
+        if isinstance(v, bool):
+            v = "true" if v else "false"
+        parts.append(f"{k}={v}")
+    return "--" * depth + _sb(text) + (" | " + " ".join(parts) if parts else "")
+
+
+def _sb_action(argv: list[str]) -> dict | None:
+    """SwiftBar params running a fixed argv (never a shell, never user text)."""
+    vals = [_sb_value(a) for a in argv]
+    if any(v is None for v in vals):
+        return None
+    params = {"bash": vals[0], "terminal": False}
+    params.update({f"param{i}": v for i, v in enumerate(vals[1:], start=1)})
+    return params
+
+
+def _usable(p: dict) -> bool:
+    return p.get("status") == "ok" or bool(p.get("stale"))
+
+
+def _warn_of(p: dict) -> bool:
+    return any((w.get("pace") or {}).get("status") in ("will_run_out", "exhausted") for w in p["windows"])
+
+
+def _spark(pct) -> str:
+    if not isinstance(pct, (int, float)):
+        return "·"
+    return SPARK[max(0, min(len(SPARK) - 1, int(pct / 100 * len(SPARK))))]
+
+
+def swiftbar_title(snap: dict) -> str:
+    """Menu-bar text, following gnome.panel_style like the GNOME top bar."""
+    style = (snap.get("settings") or {}).get("panel_style")
+    provs = snap["providers"]
+    if style == "compact":
+        warn = any(_usable(p) and _warn_of(p) for p in provs)
+        unknown = " ?" if any(not _usable(p) for p in provs) else ""
+        login = " login?" if any(p.get("status") == "expired" for p in provs) else ""
+        worst = snap.get("worst_pct")
+        if not isinstance(worst, (int, float)):
+            return f"AI ?{login}"
+        return f"AI {js_round(worst)}%{'⚠' if warn else ''}{unknown}{login}"
+    parts = []
+    for p in provs:
+        name = clean(p["name"])
+        if not _usable(p):
+            parts.append(f"{name} ?")
+        elif style == "bars":
+            pcts = {w.get("id"): w.get("used_pct") for w in p["windows"]}
+            if "session" in pcts or "weekly" in pcts:
+                parts.append(f"{name[:2]} {_spark(pcts.get('session'))}{_spark(pcts.get('weekly'))}")
+        else:
+            top = max((w["used_pct"] for w in p["windows"]), default=0)
+            login = " login?" if p.get("status") == "expired" else ""
+            parts.append(f"{name} {js_round(max(0, top))}%{'⚠' if _warn_of(p) else ''}{login}")
+    return " · ".join(parts) or "AI –"
+
+
+def summary(snap: dict) -> str:
+    """The "Copy summary" text (same as the GNOME menu's)."""
+    lines = []
+    now_ms = utcnow().timestamp() * 1000
+    for p in snap["providers"]:
+        report = last_report(p, now_ms) if (snap.get("settings") or {}).get("weekly_report") is not False else None
+        ws = ", ".join(f"{clean(w['label'])} {js_round(w['used_pct'])}% (resets {local_time(w.get('resets_at'))})"
+                       for w in p["windows"])
+        last = f"; last week {js_round(report['final_pct'])}%" if report else ""
+        lines.append(f"{clean(p['name'])}: {ws}{last}")
+    return "\n".join(lines)
+
+
+def swiftbar_failed(reason: str) -> str:
+    """A minimal valid plugin output for when the real one can't be built."""
+    return "\n".join([_sb_line("AI ⚠"), "---", _sb_line(f"ai-credits: {reason}"),
+                      _sb_line("Run `ai-credits doctor` in a terminal")])
+
+
+def swiftbar(snap: dict, cli_argv: list[str], config_file: str) -> str:
+    """SwiftBar plugin output: the title line, then the dropdown menu.
+    `cli_argv` runs this CLI (interpreter + launcher); actions only ever run
+    it, or /usr/bin/open with a fixed URL or the config file."""
+    title_color = SWIFTBAR_COLORS.get(snap.get("severity"))
+    out = [_sb_line(swiftbar_title(snap), color=title_color), "---"]
+    mono = {"font": "Menlo", "size": 12}
+    now_ms = utcnow().timestamp() * 1000
+    for p in snap["providers"]:
+        head = clean(p["name"]) + (f" · {clean(p['plan'])}" if p.get("plan") else "")
+        out.append(_sb_line(head, color=SWIFTBAR_COLORS.get(p.get("severity"))))
+        if p.get("stale"):
+            out.append(_sb_line(f"({'login expired' if p.get('status') == 'expired' else 'offline'} — last known)",
+                                size=12))
+        if p.get("status") != "ok":
+            out.append(_sb_line(p.get("error") or p.get("status"), color=SWIFTBAR_COLORS["critical"]))
+            if p.get("hint"):
+                out.append(_sb_line(p["hint"], size=12))
+        for w in p["windows"]:
+            pct = w["used_pct"]
+            out.append(_sb_line(f"{clean(w['label']):<8} {bar(pct, 12)} {js_round(pct):3d}%  resets"
+                                f" {local_time(w.get('resets_at'))} · in {countdown(w.get('resets_at'))}",
+                                color=SWIFTBAR_COLORS.get(w.get("severity")), **mono))
+            extra = [pace_text(w.get("pace"))]
+            if not p.get("stale"):
+                extra.append(remind_text(w.get("remind")))
+            if w.get("trend_text"):
+                extra.append(f"24h {w['trend_text']}")
+            for text in (x for x in extra if x):
+                out.append(_sb_line(f"   {text}", size=12))
+            top = top_text(w.get("top"), w.get("coverage"))
+            if top:
+                out.append(_sb_line(f"   {top}", size=12))
+        report = last_report(p, now_ms) if (snap.get("settings") or {}).get("weekly_report") is not False else None
+        if report:
+            peak = report.get("peak_day")
+            busiest = f" · busiest {clean(peak['day'])}" if isinstance(peak, dict) and isinstance(peak.get("day"), str) else ""
+            out.append(_sb_line(f"Last week {js_round(report['final_pct'])}%{busiest}", size=12))
+        ex = p.get("extras") or {}
+        if "extra_usage" in ex:
+            e = ex["extra_usage"]
+            lim = f" / {e['limit']:.2f}" if e.get("limit") is not None else ""
+            out.append(_sb_line(f"Extra usage: {e['used']:.2f}{lim} {clean(e['currency'])}", size=12))
+        if "credits" in ex:
+            c = ex["credits"]
+            out.append(_sb_line(f"Credits: {'unlimited' if c['unlimited'] else clean(c['balance'])}", size=12))
+        if ex.get("reset_credits"):
+            out.append(_sb_line(f"Rate-limit reset credits: {clean(ex['reset_credits'])}", size=12))
+        out.append("---")
+    if not snap["providers"]:
+        out.extend([_sb_line("No providers enabled (see ai-credits init-config)."), "---"])
+    gen = parse_iso(snap.get("generated_at"))
+    if gen:
+        age = max(0, round((utcnow() - gen).total_seconds() / 60))
+        out.append(_sb_line(f"Updated {f'{age} min ago' if age else 'just now'}", size=12))
+    actions = [
+        ("Refresh now", cli_argv + ["--force", "json"], {"refresh": True}),
+        ("Copy summary", cli_argv + ["swiftbar", "--copy"], {}),
+    ]
+    for text, argv, extra in actions:
+        params = _sb_action(argv)
+        if params:
+            out.append(_sb_line(text, **params, **extra))
+    pages = [USAGE_PAGES[p["id"]] for p in snap["providers"] if p.get("id") in USAGE_PAGES]
+    if pages:
+        out.append(_sb_line("Open usage page"))
+        for label, url in pages:
+            params = _sb_action(["/usr/bin/open", url])
+            if params:
+                out.append(_sb_line(label, depth=1, **params))
+    params = _sb_action(["/usr/bin/open", "-t", config_file])
+    if params:
+        out.append(_sb_line("Open settings file", **params))
+    return "\n".join(out)

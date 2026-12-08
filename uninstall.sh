@@ -6,15 +6,32 @@ UUID="ai-credits@local"
 EXT_LINK="$HOME/.local/share/gnome-shell/extensions/$UUID"
 BIN_LINK="$HOME/.local/bin/ai-credits"
 SHARE="$HOME/.local/share/ai-credits"
-gnome-extensions disable "$UUID" 2>/dev/null || true
+PLUGIN="ai-credits.5m.sh"
+PLUGIN_MARKER="# ai-credits-swiftbar-plugin"
+# AI_CREDITS_OS overrides `uname -s` (used by the tests to exercise the macOS branch).
+OS="${AI_CREDITS_OS:-$(uname -s)}"
+
+# Portable path helpers (no GNU realpath -m / readlink): `readlink` prints a
+# link's target, `resolve` the absolute path with all links resolved (the
+# path need not exist).
+pathtool() {
+  python3 -I -c '
+import os, sys
+print(os.readlink(sys.argv[2]) if sys.argv[1] == "readlink" else os.path.realpath(sys.argv[2]))
+' "$1" "$2"
+}
+
+if [ "$OS" != Darwin ]; then
+  gnome-extensions disable "$UUID" 2>/dev/null || true
+fi
 # Only remove our links: ones resolving into a pinned copy ($SHARE) or into this
 # checkout (--dev). A real file, a link to somewhere else or a target with ".."
 # in it is not ours.
-SHARE_REAL="$(realpath -m -- "$SHARE")"
+SHARE_REAL="$(pathtool resolve "$SHARE")"
 for link in "$BIN_LINK" "$EXT_LINK"; do
   if [ -L "$link" ]; then
-    target="$(readlink -- "$link")"
-    resolved="$(realpath -m -- "$link")"
+    target="$(pathtool readlink "$link")"
+    resolved="$(pathtool resolve "$link")"
     case "/$target/" in
       */../*) resolved="" ;;
     esac
@@ -47,8 +64,24 @@ if [ -d "$SHARE" ] && [ ! -L "$SHARE" ]; then
   fi
 fi
 
-if command -v gsettings >/dev/null; then
-  python3 - "$UUID" <<'PY' || echo "WARNING: could not remove $UUID from enabled-extensions." >&2
+# macOS: remove the SwiftBar plugin, but only if it is ours: a regular file
+# (not a symlink) carrying the ai-credits marker line, any version.
+if [ "$OS" = Darwin ]; then
+  dir="$(defaults read com.ameba.SwiftBar PluginDirectory 2>/dev/null || true)"
+  if [ -n "$dir" ] && [ -L "$dir/$PLUGIN" ]; then
+    echo "WARNING: $dir/$PLUGIN is a symlink (not installed by us); left in place." >&2
+  elif [ -n "$dir" ] && [ -f "$dir/$PLUGIN" ]; then
+    if grep -qxF -- "$PLUGIN_MARKER" "$dir/$PLUGIN"; then
+      rm -f -- "$dir/$PLUGIN"
+      echo "Removed SwiftBar plugin $dir/$PLUGIN"
+    else
+      echo "WARNING: $dir/$PLUGIN is not ours (no ai-credits marker); left in place." >&2
+    fi
+  fi
+fi
+
+if [ "$OS" != Darwin ] && command -v gsettings >/dev/null; then
+  python3 -I - "$UUID" <<'PY' || echo "WARNING: could not remove $UUID from enabled-extensions." >&2
 import ast, subprocess, sys
 uuid = sys.argv[1]
 try:

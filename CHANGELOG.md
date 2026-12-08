@@ -4,6 +4,58 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.6.0] - 2026-12-08
+
+### Added
+- GNOME Shell 45 and 46 support (`shell-version` 45–51, verified with `tests/compat` before
+  release). The notification fallback uses the GNOME 45 `MessageTray` API there (positional
+  `Source` / `Notification`, `showNotification`) and the property-object API on 46+, picked from
+  `misc/config.js` `PACKAGE_VERSION`. Refresh and alert errors are now logged
+  (`ai-credits: …`), and an alert error no longer hides fresh data.
+- `tests/compat/`: a podman matrix (`run.sh [45 46 …]`) that runs the extension in a headless
+  GNOME Shell per version (Fedora 39–44; map in `versions.sh`) against a stub `ai-credits` with
+  fixture snapshots (no credentials, no network, HOME not mounted). It checks the extension is
+  ACTIVE over D-Bus, refreshes every fixture, checks the indicator has no error and the menu has
+  items (`Shell.Eval`; without unsafe mode the result is PARTIAL), opens the preferences window,
+  and fails on `JS ERROR`, `CRITICAL` or ai-credits log lines. The container gets an
+  unprivileged stand-in system bus and a test-only `unsafe-mode@compat` helper extension for
+  `Shell.Eval`; known-unrelated lines from missing system services are listed per version in
+  `versions.sh`. Run locally before a release (not in CI).
+- macOS (**beta**: built and unit-tested (including a macOS CI job), not yet verified on a real Mac):
+  - Claude credentials from the Keychain: `credentials = "keychain:<service>"` under `[claude]`,
+    and the default on macOS when `~/.claude/.credentials.json` is missing
+    ("Claude Code-credentials"). Read only via `/usr/bin/security find-generic-password -s <service> -w`
+    (argv, no shell, 60 s timeout for the access prompt, minimal environment, service name
+    `[A-Za-z0-9 ._-]`); the output stays in memory and errors never include it. The fetch
+    deadline grows by that 60 s when the Keychain is used. `ai-credits doctor` explains the Allow /
+    Always Allow prompt and never probes the Keychain itself.
+  - `ai-credits swiftbar` and `macos/ai-credits.5m.sh`: a SwiftBar menu bar plugin with the
+    GNOME menu's rows, the title following `[gnome] panel_style`, and Refresh / Copy summary /
+    Open usage page / Open settings file actions (fixed argv only, argument characters from an
+    allowlist; all text escaped so `|`, newlines, U+2028/2029 or leading dashes can't add actions
+    or lines, and `:shortcodes:` stay literal). A failure still prints a minimal valid item.
+  - `ai-credits notify` (and every `ai-credits swiftbar` run): the GNOME extension's alerts
+    (thresholds, pace, unused reminder, limit reset, weekly report) as macOS notifications via
+    `/usr/bin/osascript` with title and body passed as arguments; one that could not be
+    delivered is retried next time. State in `~/.cache/ai-credits/notified-cli.json` (mode 600).
+    A no-op with a message on other systems.
+  - `install.sh` / `uninstall.sh` on macOS skip the GNOME steps and install / remove the SwiftBar
+    plugin, recognised by a marker line (never a symlink or another file; refused in a plugin
+    folder others can write to).
+  - CI: a `macos-14` job (unit tests, compileall, shellcheck).
+- `ai-credits doctor` hints that Codex may be using keyring storage when `~/.codex/auth.json` is missing.
+
+### Changed
+- `install.sh` / `uninstall.sh` no longer need GNU `find`, `date +%N`, `date -r` or
+  `realpath -m`: pruning and path resolution moved into small embedded `python3` helpers (same
+  behaviour; a fractional INSTALLED_AT now compares as a real fraction). Pinned copies include
+  `macos/`.
+- The launcher exits with a clear message on Python older than 3.11; `install.sh` checks for
+  Python 3.11+ up front (on macOS it looks in the Homebrew / python.org locations first) and runs
+  all embedded Python isolated (`python3 -I`).
+- `render.clean()` also strips Unicode format characters (bidi overrides, zero-width) and the
+  line / paragraph separators U+2028 / U+2029.
+
 ## [0.5.0] - 2026-12-08
 
 ### Added

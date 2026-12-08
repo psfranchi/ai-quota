@@ -17,10 +17,29 @@ jobs:
       - name: Compile
         run: python3 -m compileall -q src tests
       - name: Shellcheck
-        run: shellcheck install.sh uninstall.sh
+        run: shellcheck install.sh uninstall.sh macos/ai-credits.5m.sh tests/compat/*.sh
       - name: Extension syntax
         run: |
           cp extension/ai-credits@local/extension.js "$RUNNER_TEMP/extension.mjs"
           node --check "$RUNNER_TEMP/extension.mjs"
+          cp extension/ai-credits@local/prefs.js "$RUNNER_TEMP/prefs.mjs"
+          node --check "$RUNNER_TEMP/prefs.mjs"
       - name: Agent config in sync
         run: python3 scripts/agentic_sync.py --check
+
+  # macOS: the CLI, the Keychain / SwiftBar code (subprocess is mocked, no real
+  # Keychain) and the installer sandbox tests on the BSD userland.
+  macos:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - name: Python version (3.11+ needed)
+        run: python3 -c 'import sys; print(sys.version); sys.exit(sys.version_info < (3, 11))'
+      - name: Unit tests
+        run: python3 -m unittest discover -s tests -v
+      - name: Compile
+        run: python3 -m compileall -q src tests
+      - name: Shellcheck
+        run: |
+          brew install shellcheck
+          shellcheck install.sh uninstall.sh macos/ai-credits.5m.sh tests/compat/*.sh

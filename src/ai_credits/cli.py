@@ -4,11 +4,12 @@ import argparse
 import json
 import os
 import shutil
+import subprocess
 import sys
 import urllib.parse
 from pathlib import Path
 
-from . import __version__, config, core, creds, history, http, paths, render, report, usage_logs
+from . import __version__, alerts, config, core, creds, history, http, paths, render, report, usage_logs
 from .model import iso, utcnow
 from .providers import PROVIDERS
 
@@ -17,6 +18,10 @@ PACKAGE_ROOT = Path(__file__).resolve().parents[2]  # checkout or pinned copy
 INSTALL_BASE = Path.home() / ".local/share/ai-credits"
 PROXY_VARS = ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy")
 CA_VARS = ("SSL_CERT_FILE", "SSL_CERT_DIR")
+PBCOPY = "/usr/bin/pbcopy"
+KEYCHAIN_NOTE = (
+    "macOS asks before ai-credits reads this Keychain item. \"Allow\" asks again on every refresh;"
+    " \"Always Allow\" lets any program running as you read the item via /usr/bin/security.")
 
 
 def installed_revision() -> str:
@@ -79,9 +84,22 @@ def cmd_doctor(cfg: dict) -> int:
     ok = True
     for pid, mod in PROVIDERS.items():
         pc = cfg.get(pid, {})
-        p = Path(pc.get("credentials", mod.DEFAULT_CREDENTIALS)).expanduser()
+        source = mod.credentials_source(pc) if hasattr(mod, "credentials_source") else \
+            pc.get("credentials", mod.DEFAULT_CREDENTIALS)
+        service = creds.keychain_service(source)
+        if service is not None:
+            # Not probed here: even a lookup could show the Keychain prompt.
+            state = "disabled" if not pc.get("enabled", True) else "read on refresh"
+            print(f"  - {mod.NAME:<7} macOS Keychain item \"{render.clean(service)}\""
+                  f" (via /usr/bin/security; output kept in memory only)  [{state}]")
+            print(f"      {KEYCHAIN_NOTE}")
+            continue
+        p = Path(source).expanduser()
         state = "disabled" if not pc.get("enabled", True) else ("found" if p.exists() else "missing")
         print(f"  - {mod.NAME:<7} {p}  [{state}]")
+        if pid == "codex" and state == "missing":
+            print("      Codex may be set to keep its login in the system keyring"
+                  " (cli_auth_credentials_store); that is not supported yet.")
         for prob in creds.permission_problems(p):
             ok = False
             print(f"      ⚠ {prob}")
@@ -102,8 +120,12 @@ def cmd_doctor(cfg: dict) -> int:
         if d.exists() and (d.stat().st_mode & 0o077):
             ok = False
             print(f"      ⚠ {d} is accessible by others")
-    ext = Path.home() / ".local/share/gnome-shell/extensions/ai-credits@local"
-    print(f"\nGNOME extension: {'installed' if ext.exists() else 'not installed'} ({ext})")
+    if sys.platform == "darwin":
+        print("\nMenu bar: SwiftBar plugin ai-credits.5m.sh (installed by ./install.sh when SwiftBar is set up)")
+        print("Notifications: /usr/bin/osascript, sent by `ai-credits swiftbar` / `ai-credits notify`")
+    else:
+        ext = Path.home() / ".local/share/gnome-shell/extensions/ai-credits@local"
+        print(f"\nGNOME extension: {'installed' if ext.exists() else 'not installed'} ({ext})")
     print(f"CLI on PATH: {shutil.which('ai-credits') or 'no'}")
     print("\n" + ("All checks passed." if ok else "Some checks need attention."))
     return 0 if ok else 1
@@ -233,6 +255,56 @@ def cmd_config(args) -> int:
     return 0
 
 
+def _send_alerts(snap: dict) -> int:
+    """Run the alert check (macOS only; GNOME has the extension). Never fails the caller."""
+    try:
+        return alerts.run(snap)
+    except Exception as e:
+        print(f"ai-credits: notify failed ({type(e).__name__})", file=sys.stderr)
+        return 0
+
+
+def cmd_notify(cfg: dict, args) -> int:
+    if sys.platform != "darwin":
+        print("ai-credits notify: macOS only (on GNOME the extension sends notifications); nothing sent.")
+        return 0
+    sent = _send_alerts(core.collect(cfg, force=args.force))
+    print(f"{sent} notification{'' if sent == 1 else 's'} sent")
+    return 0
+
+
+def cmd_swiftbar(cfg: dict, args) -> int:
+    if args.copy:
+        return _copy_summary(core.collect(cfg, force=args.force))
+    # A menu bar item must always render: any failure becomes a minimal valid item.
+    try:
+        snap = core.collect(cfg, force=args.force)
+        out = render.swiftbar(snap, [sys.executable, "-I", str(Path.home() / ".local/bin/ai-credits")],
+                              str(config.path()))
+    except Exception as e:
+        print(render.swiftbar_failed(f"failed ({type(e).__name__})"))
+        return 0
+    print(out)
+    if sys.platform == "darwin":
+        _send_alerts(snap)
+    return 0
+
+
+def _copy_summary(snap: dict) -> int:
+    """`swiftbar --copy`: the summary to the macOS clipboard (printed elsewhere)."""
+    text = render.summary(snap)
+    if sys.platform != "darwin":
+        print(text)
+        return 0
+    try:
+        subprocess.run([PBCOPY], input=text.encode(), env={"PATH": "/usr/bin:/bin", "LANG": "en_US.UTF-8"},
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10, check=True)
+    except (OSError, subprocess.SubprocessError):
+        print("ai-credits: could not copy the summary", file=sys.stderr)
+        return 1
+    return 0
+
+
 def _positive_hours(v: str) -> float:
     try:
         h = float(v)
@@ -259,6 +331,9 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("line", parents=[common], help="one line, for tmux / scripts")
     sub.add_parser("waybar", parents=[common], help="waybar custom-module JSON")
     sub.add_parser("statusline", parents=[common], help="Claude Code statusLine output")
+    sw = sub.add_parser("swiftbar", parents=[common], help="macOS SwiftBar plugin output (also sends alerts)")
+    sw.add_argument("--copy", action="store_true", help="copy the usage summary to the clipboard")
+    sub.add_parser("notify", parents=[common], help="send due usage alerts as macOS notifications")
     sub.add_parser("doctor", help="security & setup self-check")
     h = sub.add_parser("history", help="usage trends from local history")
     h.add_argument("--hours", type=_positive_hours, default=24)
@@ -286,6 +361,9 @@ def main(argv: list[str] | None = None) -> int:
         cfg = config.load()
     except Exception as e:
         print(f"config error in {config.path()}: {e}", file=sys.stderr)
+        if args.cmd == "swiftbar" and not args.copy:
+            print(render.swiftbar_failed("config error in config.toml"))
+            return 0
         return 2
     if args.cmd == "doctor":
         return cmd_doctor(cfg)
@@ -295,6 +373,10 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_breakdown(cfg, args)
     if args.cmd == "report":
         return cmd_report(cfg, args)
+    if args.cmd == "swiftbar":
+        return cmd_swiftbar(cfg, args)
+    if args.cmd == "notify":
+        return cmd_notify(cfg, args)
     if args.cmd == "statusline" and not sys.stdin.isatty():
         sys.stdin.read()  # Claude Code pipes session JSON; we don't need it
 

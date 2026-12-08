@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -16,6 +17,9 @@ from ..model import ProviderResult, Window, iso, parse_iso, round_minute, utcnow
 ID = "claude"
 NAME = "Claude"
 DEFAULT_CREDENTIALS = "~/.claude/.credentials.json"
+# Where Claude Code keeps its login on macOS (used there when the file is missing).
+KEYCHAIN_CREDENTIALS = "keychain:Claude Code-credentials"
+KEYCHAIN_HINT = "Run `claude` once, then choose Allow when macOS asks for Keychain access."
 USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
 USAGE_PAGE = "https://claude.ai/settings/usage"
 FALLBACK_CLI_VERSION = "2.1.332"
@@ -61,6 +65,23 @@ def _cli_version() -> str:
             pass
     paths.write_private(cache, version)
     return version
+
+
+def credentials_source(cfg: dict) -> str:
+    """The configured credentials (a path or `keychain:<service>`). On macOS
+    the default file is replaced by the Keychain item when the file is missing."""
+    source = cfg.get("credentials", DEFAULT_CREDENTIALS)
+    if (source == DEFAULT_CREDENTIALS and sys.platform == "darwin"
+            and not Path(DEFAULT_CREDENTIALS).expanduser().exists()):
+        return KEYCHAIN_CREDENTIALS
+    return source
+
+
+def _read_credentials(source: str) -> dict:
+    service = creds.keychain_service(source)
+    if service is not None:
+        return creds.read_keychain(service)
+    return creds.read_json_file(Path(source).expanduser())
 
 
 def _plan(oauth: dict) -> str | None:
@@ -139,11 +160,12 @@ def parse(data: dict) -> tuple[list[Window], dict]:
 
 def fetch(cfg: dict) -> ProviderResult:
     result = ProviderResult(id=ID, name=NAME, usage_url=USAGE_PAGE)
-    path = Path(cfg.get("credentials", DEFAULT_CREDENTIALS)).expanduser()
+    source = credentials_source(cfg)
     try:
-        oauth = creds.read_json_file(path).get("claudeAiOauth")
+        oauth = _read_credentials(source).get("claudeAiOauth")
     except creds.CredentialError as e:
-        result.status, result.error, result.hint = "error", str(e), "Log in with `claude`."
+        result.status, result.error = "error", str(e)
+        result.hint = KEYCHAIN_HINT if creds.keychain_service(source) is not None else "Log in with `claude`."
         return result
     if not isinstance(oauth, dict):
         oauth = {}

@@ -14,6 +14,8 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _guard  # noqa: E402,F401  (no real Keychain / osascript / network in tests)
 
 from ai_credits import cli, config, core, paths, render, report  # noqa: E402
 from ai_credits.model import ProviderResult, Window, iso, utcnow  # noqa: E402
@@ -289,13 +291,16 @@ class CollectReportTests(ReportHome):
             hrow(self.ended - timedelta(days=3), 20.0, r=self.ended),
             hrow(self.ended - timedelta(hours=2), 55.0, r=self.ended)]))
 
-    def collect(self, extras=None):
+    def providers(self, extras=None):
         def fetch(_cfg):
             r = ProviderResult(id="claude", name="Claude", fetched_at=iso(utcnow()), extras=extras or {})
             r.windows = [Window(id="weekly", label="7d", used_pct=3.0, resets_at=iso(self.current),
                                 window_seconds=WEEK)]
             return r
-        with mock.patch.dict(core.PROVIDERS, {"claude": mock.Mock(fetch=fetch, NAME="Claude")}, clear=True):
+        return mock.patch.dict(core.PROVIDERS, {"claude": mock.Mock(fetch=fetch, NAME="Claude")}, clear=True)
+
+    def collect(self, extras=None):
+        with self.providers(extras):
             return core.collect(config.load(), force=True)
 
     def test_reset_writes_one_report_into_snapshot(self):
@@ -323,7 +328,8 @@ class CollectReportTests(ReportHome):
         # A cache file holding NaN (written by hand) is served as strict JSON too.
         (paths.cache_dir() / "last.json").write_text(text.replace('"balance": null', '"balance": NaN'))
         out = io.StringIO()
-        with contextlib.redirect_stdout(out):
+        # Mocked providers: the real ones would read credentials (on macOS the Keychain).
+        with self.providers(), contextlib.redirect_stdout(out):
             cli.main(["json"])
         strict_json(out.getvalue())
 

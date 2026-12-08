@@ -4,13 +4,13 @@
 # ai-credits
 
 Shows Claude / Codex subscription usage (5h + weekly windows) in the GNOME top
-bar, terminal, tmux, waybar and the Claude Code statusline. Written as a
+bar (45–51), the macOS menu bar (SwiftBar), terminal, tmux, waybar and the Claude Code statusline. Written as a
 self-owned, auditable replacement for third-party usage widgets.
 
 ## Architecture
 - `src/ai_credits/` — Python **stdlib only** CLI. The only code that touches credentials.
   - `http.py` — host allowlist, https-only, redirects refused, TLS verified.
-  - `creds.py` — read-only credential access (`O_NOFOLLOW`), never writes/refreshes tokens.
+  - `creds.py` — read-only credential access (`O_NOFOLLOW`), never writes/refreshes tokens. macOS Keychain via `/usr/bin/security` only (`keychain:<service>`).
   - `providers/<name>.py` — one module per provider: `ID`, `NAME`, `DEFAULT_CREDENTIALS`, `parse()`, `fetch(cfg) -> ProviderResult`.
   - `core.py` — parallel fetch, file lock, cache (`min_fetch_seconds`), offline/stale fallback, history, pace.
   - `pace.py` — burn-rate projection (will a window run out before reset?).
@@ -18,21 +18,25 @@ self-owned, auditable replacement for third-party usage widgets.
   - `usage_logs.py` — local "what used my quota" breakdown from Claude Code / Codex session logs (read-only, no network),
     plus the logged vs unlogged coverage estimate (history + Codex `rate_limits` meter readings).
   - `report.py` — weekly report when a weekly window resets (`reports.jsonl`, append-only, 12 per provider); `last_report` in the snapshot.
-  - `render.py` — `status` / `line` / `waybar` / `statusline` formats.
-- `extension/ai-credits@local/` — GNOME Shell 47–50 ESM extension. Runs `ai-credits json`, renders it, sends notifications. **Must never read credentials or do network I/O.**
+  - `render.py` — `status` / `line` / `waybar` / `statusline` / `swiftbar` formats (SwiftBar text escaped via `_sb`).
+  - `alerts.py` — port of the extension's `_handleAlerts` for macOS; delivers via `/usr/bin/osascript` argv.
+- `extension/ai-credits@local/` — GNOME Shell 45–51 ESM extension. Runs `ai-credits json`, renders it, sends notifications. **Must never read credentials or do network I/O.**
   - `prefs.js` — preferences window (Adw/Gtk4). Only runs `ai-credits config get --json` / `config set` (argv, no shell); the CLI owns validation and writes `config.toml`. **Also must never read credentials or do network I/O.**
+- `macos/ai-credits.5m.sh` — SwiftBar plugin; only runs `~/.local/bin/ai-credits swiftbar`. **No network or credentials.** Keep its `# ai-credits-swiftbar-plugin` marker line (install/uninstall identify it by that).
 - `bin/ai-credits` — launcher that runs from this checkout (no pip install).
+- `tests/compat/` — podman GNOME 45–51 matrix (`run.sh`, `Containerfile`, `check.sh`, stub CLI + fixtures; version map in `versions.sh`). Local only, not CI.
 
 ## Commands
 - Tests: `python3 -m unittest discover -s tests -v`
 - Run: `./bin/ai-credits [status|json|line|waybar|statusline|doctor|history|breakdown|report|config] [--force]`
 - JS syntax check: `cp extension/ai-credits@local/extension.js /tmp/x.mjs && node --check /tmp/x.mjs` (same for `prefs.js`)
-- Install for user: `./install.sh` (pinned copy of committed HEAD; `--dev` symlinks the working tree; Wayland needs re-login to load the extension)
+- Install for user: `./install.sh` (pinned copy of committed HEAD; `--dev` symlinks the working tree; Wayland needs re-login to load the extension; macOS: skips GNOME, installs the SwiftBar plugin)
 - Extension logs: `journalctl --user -b -o cat /usr/bin/gnome-shell | grep -iE 'ai-credits|JS ERROR'`
 
 ## Security rules (non-negotiable)
 1. No third-party dependencies (Python or JS). Stdlib / GNOME libs only.
 2. Never write, refresh, copy, log or print tokens. Credential files are opened read-only.
+   Keychain read via `/usr/bin/security` only (argv, no shell, timeout, minimal env); its output is never stored, logged or put in an error.
 3. New network hosts must be added to `http.ALLOWED_HOSTS` explicitly, with a comment, and must be the provider's own API.
 4. Error strings must not include headers or response bodies that might echo tokens.
 5. Cache/history store only percentages, timestamps, plan names and spend/credit amounts — no emails/account ids/tokens.

@@ -13,6 +13,8 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _guard  # noqa: E402,F401  (no real Keychain / osascript / network in tests)
 
 from ai_credits import cli, config, paths  # noqa: E402
 

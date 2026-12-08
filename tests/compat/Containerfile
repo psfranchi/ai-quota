@@ -1,0 +1,23 @@
+# GNOME Shell compatibility test image. One image per Fedora release:
+#   podman build --build-arg FEDORA=40 -t ai-credits-compat:gnome46 -f Containerfile .
+# Nothing from the host is copied in; run.sh mounts the extension and these
+# test files read-only at run time, with no network.
+ARG FEDORA=41
+FROM registry.fedoraproject.org/fedora:${FEDORA}
+
+# End-of-life releases move to archives.fedoraproject.org: fall back to it
+# when the mirrors no longer serve this release.
+RUN if ! dnf -y --disablerepo='*openh264*' makecache >/dev/null 2>&1; then \
+      sed -i -e 's|^metalink=|#metalink=|' \
+        -e 's|^#baseurl=http://download.example/pub/fedora/linux|baseurl=https://archives.fedoraproject.org/pub/archive/fedora/linux|' \
+        /etc/yum.repos.d/fedora*.repo; \
+    fi \
+ && dnf -y --disablerepo='*openh264*' --setopt=install_weak_deps=False install \
+      gnome-shell mutter gjs glib2 gtk4 libadwaita dbus-daemon dbus-tools \
+      mesa-dri-drivers xorg-x11-server-Xwayland python3 \
+ && dnf clean all \
+ && (dbus-uuidgen --ensure=/etc/machine-id || true) \
+ && useradd -m tester
+
+USER tester
+WORKDIR /home/tester

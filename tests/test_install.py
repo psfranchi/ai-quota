@@ -1,19 +1,28 @@
 """install.sh in a sandbox: temp HOME, temp git repo, and a PATH without
-gsettings / gnome-extensions, so the real desktop and ~/.local are never touched."""
+gsettings / gnome-extensions, so the real desktop and ~/.local are never touched.
+The PATH holds only POSIX tools (no find, realpath, readlink, sort...), which
+shows the scripts also run with macOS's BSD userland."""
 
 import os
+import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _guard  # noqa: E402,F401  (no real Keychain / osascript / network in tests)
+
 ROOT = Path(__file__).resolve().parents[1]
 UUID = "ai-credits@local"
 # Everything install.sh (and the launcher it runs) needs, and nothing more.
 TOOLS = ("bash", "env", "git", "python3", "tar", "mkdir", "rm", "ln", "mv", "date",
-         "basename", "dirname", "find", "sort", "tail", "cut", "rmdir", "readlink", "realpath")
+         "basename", "dirname", "rmdir", "uname", "grep", "cp", "chmod")
+MARKER = "# ai-credits-swiftbar-plugin"
+PLUGIN = "ai-credits.5m.sh"
 MISSING = [t for t in TOOLS if shutil.which(t) is None]
 
 
@@ -42,7 +51,7 @@ class InstallSandboxTests(unittest.TestCase):
         self.shims.mkdir()
         for tool in TOOLS:
             (self.shims / tool).symlink_to(shutil.which(tool))
-        for absent in ("gsettings", "gnome-extensions"):
+        for absent in ("gsettings", "gnome-extensions", "find", "realpath", "readlink", "defaults"):
             self.assertIsNone(shutil.which(absent, path=str(self.shims)))
         self.env = {
             "HOME": str(self.home),
@@ -54,11 +63,13 @@ class InstallSandboxTests(unittest.TestCase):
             "XDG_DATA_HOME": str(self.home / ".local/share"),
             "GIT_CONFIG_NOSYSTEM": "1",
             "GIT_CONFIG_GLOBAL": os.devnull,
+            # The Linux branch, also on a macOS runner (the Darwin tests set it explicitly).
+            "AI_CREDITS_OS": "Linux",
         }
         self.repo = base / "repo"
         self.repo.mkdir()
         ignore = shutil.ignore_patterns("__pycache__", "*.pyc")
-        for d in ("bin", "src", "extension"):
+        for d in ("bin", "src", "extension", "macos"):
             shutil.copytree(ROOT / d, self.repo / d, ignore=ignore, symlinks=True)
         for f in ("install.sh", "uninstall.sh", ".gitignore"):
             shutil.copy2(ROOT / f, self.repo / f)
@@ -289,6 +300,121 @@ class InstallSandboxTests(unittest.TestCase):
         calls = log.read_text().splitlines()
         self.assertEqual(calls, ["get org.gnome.shell enabled-extensions",
                                  "set org.gnome.shell enabled-extensions ['other@x']"])
+
+
+    # ---------- macOS branch (AI_CREDITS_OS=Darwin; `defaults` is a stand-in) ----------
+
+    def fake_swiftbar(self):
+        plugins = Path(self.tmp.name) / "swiftbar-plugins"
+        plugins.mkdir()
+        plugins.chmod(0o700)  # install.sh refuses a group/world-writable plugin folder
+        shim = self.shims / "defaults"
+        shim.write_text(f"#!{shutil.which('bash')}\n"
+                        "[ \"$*\" = 'read com.ameba.SwiftBar PluginDirectory' ] || exit 1\n"
+                        f"echo '{plugins}'\n")
+        shim.chmod(0o755)
+        return plugins / PLUGIN
+
+    def test_darwin_installs_plugin_and_skips_gnome(self):
+        self.env["AI_CREDITS_OS"] = "Darwin"
+        plugin = self.fake_swiftbar()
+        log = self.fake_gsettings("@as []")
+        r = self.install()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        rev = self.rev()[:12]
+        self.assertEqual(self.bin_link.resolve(), (self.share / rev / "bin/ai-credits").resolve())
+        self.assertFalse(os.path.lexists(self.ext_link))
+        self.assertEqual(plugin.read_bytes(), (ROOT / "macos" / PLUGIN).read_bytes())
+        self.assertTrue(os.access(plugin, os.X_OK))
+        self.assertFalse(log.exists())  # no GNOME step ran
+        r = self.uninstall()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(plugin.exists())
+        self.assertFalse(os.path.lexists(self.bin_link))
+        self.assertFalse(log.exists())
+
+    def test_darwin_upgrades_older_plugin_of_ours(self):
+        self.env["AI_CREDITS_OS"] = "Darwin"
+        plugin = self.fake_swiftbar()
+        plugin.write_text(f"#!/bin/sh\n{MARKER}\nexec old-version\n")
+        r = self.install()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(plugin.read_bytes(), (ROOT / "macos" / PLUGIN).read_bytes())
+        # Uninstall removes any version of ours, not only a byte-identical one.
+        plugin.write_text(f"#!/bin/sh\n{MARKER}\nexec older-still\n")
+        r = self.uninstall()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(plugin.exists())
+
+    def test_darwin_refuses_symlinked_plugin_and_unsafe_folder(self):
+        self.env["AI_CREDITS_OS"] = "Darwin"
+        plugin = self.fake_swiftbar()
+        target = Path(self.tmp.name) / "elsewhere.sh"
+        target.write_text(f"#!/bin/sh\n{MARKER}\n")
+        plugin.symlink_to(target)
+        r = self.install()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("is a symlink", r.stderr)
+        self.assertEqual(target.read_text(), f"#!/bin/sh\n{MARKER}\n")
+        r = self.uninstall()
+        self.assertTrue(os.path.islink(plugin))
+        self.assertIn("symlink", r.stderr)
+        plugin.unlink()
+        plugin.parent.chmod(0o777)
+        try:
+            r = self.install()
+        finally:
+            plugin.parent.chmod(0o700)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("others can write", r.stderr)
+        self.assertFalse(plugin.exists())
+
+    def test_old_python_refused_up_front(self):
+        old = self.shims / "python3"
+        old.unlink()
+        old.write_text(f"#!{shutil.which('bash')}\nexit 1\n")  # "version check failed"
+        old.chmod(0o755)
+        r = self.install()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("Python 3.11", r.stderr)
+        self.assertFalse(self.share.exists())
+        self.assertFalse(os.path.lexists(self.bin_link))
+
+    def test_embedded_python_is_isolated(self):
+        # A module planted in the working directory must never be imported.
+        marker = Path(self.tmp.name) / "planted-ran"
+        (self.repo / "re.py").write_text(f"open({str(marker)!r}, 'w').close()\n")
+        self.fake_copy("aaaaaaaaaaa1", 1)  # so the prune helper (imports re) has work
+        r = self.install()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(marker.exists())
+        self.assertEqual(self.uninstall().returncode, 0)
+        self.assertFalse(marker.exists())
+        for script in ("install.sh", "uninstall.sh"):
+            for line in (ROOT / script).read_text().splitlines():
+                if re.search(r'(python3|"\$PY") +-', line) and "command -v" not in line:
+                    self.assertIn(" -I ", line + " ", f"{script}: {line.strip()}")
+
+    def test_darwin_leaves_foreign_plugin(self):
+        self.env["AI_CREDITS_OS"] = "Darwin"
+        plugin = self.fake_swiftbar()
+        plugin.write_text("#!/bin/sh\necho mine\n")
+        r = self.install("--dev")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("not ours", r.stderr)
+        self.assertEqual(plugin.read_text(), "#!/bin/sh\necho mine\n")
+        r = self.uninstall()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(plugin.read_text(), "#!/bin/sh\necho mine\n")
+        self.assertIn("left in place", r.stderr)
+
+    def test_darwin_without_swiftbar(self):
+        self.env["AI_CREDITS_OS"] = "Darwin"
+        r = self.install()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("brew install --cask swiftbar", r.stderr)
+        self.assertTrue(self.bin_link.exists())
+        self.assertEqual(self.uninstall().returncode, 0)
 
 
 if __name__ == "__main__":

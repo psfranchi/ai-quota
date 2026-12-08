@@ -12,7 +12,7 @@ from concurrent.futures import TimeoutError as FutureTimeout
 from dataclasses import fields
 from datetime import timedelta
 
-from . import history, pace, paths, report, usage_logs
+from . import creds, history, pace, paths, report, usage_logs
 from .model import ProviderResult, Window, iso, parse_iso, utcnow
 from .providers import PROVIDERS
 
@@ -20,6 +20,9 @@ SCHEMA_VERSION = 1
 STALE_KEEP = timedelta(hours=24)
 LOCK_WAIT_SECONDS = 30      # how long to wait for another process's fetch
 FETCH_DEADLINE_SECONDS = 40  # overall budget for all providers (per-request timeout is 15 s)
+# The GNOME extension kills the CLI after 45 s, so FETCH_DEADLINE_SECONDS stays
+# below that. The Keychain (macOS only, where SwiftBar runs the CLI without
+# that limit) adds time for a person to answer the access prompt.
 
 
 def _cache_file():
@@ -69,21 +72,32 @@ def _fetch_one(pid: str, cfg: dict) -> ProviderResult:
         return ProviderResult(id=pid, name=mod.NAME, status="error", error=f"internal error: {type(e).__name__}")
 
 
+def fetch_deadline(enabled: list[str], cfg: dict) -> int:
+    """Seconds all providers get together: FETCH_DEADLINE_SECONDS, plus the
+    Keychain prompt time when an enabled provider reads the macOS Keychain."""
+    for pid in enabled:
+        source_of = getattr(PROVIDERS[pid], "credentials_source", None)
+        if callable(source_of) and creds.keychain_service(source_of(cfg.get(pid, {}))) is not None:
+            return FETCH_DEADLINE_SECONDS + creds.KEYCHAIN_TIMEOUT_SECONDS
+    return FETCH_DEADLINE_SECONDS
+
+
 def _fetch_all(enabled: list[str], cfg: dict) -> list[ProviderResult]:
     """Fetch providers in parallel under one overall deadline. A provider that
     is still running when the deadline passes is reported as timed out (its
     thread may linger until its own request timeout; fine for a CLI)."""
     ex = ThreadPoolExecutor(max_workers=len(enabled) or 1)
+    budget = fetch_deadline(enabled, cfg)
     try:
         futures = {pid: ex.submit(_fetch_one, pid, cfg) for pid in enabled}
-        deadline = time.monotonic() + FETCH_DEADLINE_SECONDS
+        deadline = time.monotonic() + budget
         results = []
         for pid, fut in futures.items():
             try:
                 results.append(fut.result(timeout=max(0.0, deadline - time.monotonic())))
             except FutureTimeout:
                 results.append(ProviderResult(id=pid, name=PROVIDERS[pid].NAME, status="error",
-                                              error=f"timed out after {FETCH_DEADLINE_SECONDS} s"))
+                                              error=f"timed out after {budget} s"))
         return results
     finally:
         ex.shutdown(wait=False, cancel_futures=True)

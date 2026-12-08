@@ -16,6 +16,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import * as MessageTray from 'resource:///org/gnome/shell/ui/messageTray.js';
+import {PACKAGE_VERSION} from 'resource:///org/gnome/shell/misc/config.js';
 
 const BAR_WIDTH = 140;
 const MINI_BAR_WIDTH = 28;
@@ -33,6 +34,25 @@ const USAGE_PAGES = {
     claude: 'https://claude.ai/settings/usage',
     codex: 'https://chatgpt.com/codex/settings/usage',
 };
+
+// GNOME Shell major version (45, 46, ...). The few APIs that differ between
+// the supported releases are wrapped in the helpers below.
+const SHELL_MAJOR = Number.parseInt(String(PACKAGE_VERSION).split('.')[0], 10) || 0;
+
+// Notification without Main.notify: GNOME 46 moved MessageTray.Source and
+// Notification to property objects and addNotification(); 45 takes positional
+// arguments and showNotification().
+function trayNotify(title, body) {
+    if (SHELL_MAJOR >= 46) {
+        const source = new MessageTray.Source({title: 'AI Credits', iconName: 'dialog-information-symbolic'});
+        Main.messageTray.add(source);
+        source.addNotification(new MessageTray.Notification({source, title, body}));
+    } else {
+        const source = new MessageTray.Source('AI Credits', 'dialog-information-symbolic');
+        Main.messageTray.add(source);
+        source.showNotification(new MessageTray.Notification(source, title, body));
+    }
+}
 
 function isPlainObject(v) {
     return v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -240,7 +260,12 @@ class Indicator extends PanelMenu.Button {
                     throw new Error(msg);
                 }
                 this._error = null;
-                this._handleAlerts(this._snap, snap);
+                // A bug in the alerts must not cost the display of fresh data.
+                try {
+                    this._handleAlerts(this._snap, snap);
+                } catch (e) {
+                    console.warn(`ai-credits: alerts failed: ${e.message}`);
+                }
                 this._snap = snap;
                 const iv = Math.max(60, snap.settings?.refresh_seconds ?? 300);
                 if (iv !== this._interval || !this._timer) {
@@ -249,6 +274,7 @@ class Indicator extends PanelMenu.Button {
                 }
             } catch (e) {
                 this._error = e.message;
+                console.warn(`ai-credits: refresh failed: ${e.message}`);
             }
             this._render();
             if (this._pending) {
@@ -328,10 +354,7 @@ class Indicator extends PanelMenu.Button {
                 Main.notify(title, body);
                 return;
             }
-            // GNOME 46+ MessageTray API.
-            const source = new MessageTray.Source({title: 'AI Credits'});
-            Main.messageTray.add(source);
-            source.addNotification(new MessageTray.Notification({source, title, body}));
+            trayNotify(title, body);
         } catch (e) {
             console.warn(`ai-credits: notify failed: ${e.message}`);
         }

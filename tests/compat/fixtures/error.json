@@ -1,0 +1,51 @@
+{
+ "version": 1,
+ "generated_at": "@now",
+ "from_cache": false,
+ "providers": [
+  {
+   "id": "claude",
+   "name": "Claude",
+   "status": "error",
+   "plan": null,
+   "error": "HTTP 429 from api.anthropic.com",
+   "hint": "Rate limited; will retry later.",
+   "usage_url": null,
+   "windows": [],
+   "extras": {},
+   "fetched_at": null,
+   "stale": false,
+   "severity": "unknown"
+  },
+  {
+   "id": "codex",
+   "name": "Codex",
+   "status": "expired",
+   "plan": null,
+   "error": "login token expired",
+   "hint": "Run `codex` once to refresh the login, then refresh here.",
+   "usage_url": null,
+   "windows": [],
+   "extras": {},
+   "fetched_at": null,
+   "stale": false,
+   "severity": "unknown"
+  }
+ ],
+ "worst_pct": null,
+ "severity": "unknown",
+ "settings": {
+  "refresh_seconds": 300,
+  "warn_pct": 75,
+  "crit_pct": 90,
+  "notify_pcts": [
+   75,
+   90,
+   100
+  ],
+  "pace_alerts": true,
+  "remind_unused": true,
+  "weekly_report": true,
+  "panel_style": "percent"
+ }
+}
