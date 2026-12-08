@@ -95,15 +95,47 @@ function paceText(p) {
     }
 }
 
+// Same threshold as the CLI (render.SHOW_UNLOGGED_PCT).
+const SHOW_UNLOGGED_PCT = 5;
+
 // "of logged use: ai_credits 62% · notes 25%": shares of the usage logged on
 // this machine, from the CLI's local log breakdown (the extension reads no
-// logs itself). Web, desktop and other machines aren't in those logs.
-function topText(top) {
-    if (!Array.isArray(top))
-        return null;
-    const parts = top.filter(t => isPlainObject(t) && typeof t.share_pct === 'number')
+// logs itself). Web, desktop and other machines aren't in those logs; the
+// CLI's coverage estimate adds " — unlogged ~35% (web/cloud/other machine)"
+// and "unattributed ~10% (machine was off or not tracking)".
+function topText(top, coverage) {
+    const parts = (Array.isArray(top) ? top : [])
+        .filter(t => isPlainObject(t) && typeof t.share_pct === 'number')
         .map(t => `${typeof t.project === 'string' ? t.project : 'other'} ${Math.round(t.share_pct)}%`);
-    return parts.length ? `of logged use: ${parts.join(' · ')}` : null;
+    const out = parts.length ? [`of logged use: ${parts.join(' · ')}`] : [];
+    const rest = [];
+    const cov = isPlainObject(coverage) ? coverage : {};
+    if (typeof cov.unlogged_pct === 'number' && cov.unlogged_pct >= SHOW_UNLOGGED_PCT)
+        rest.push(`unlogged ~${Math.round(cov.unlogged_pct)}% (web/cloud/other machine)`);
+    if (typeof cov.unattributed_pct === 'number' && cov.unattributed_pct >= SHOW_UNLOGGED_PCT)
+        rest.push(`unattributed ~${Math.round(cov.unattributed_pct)}% (machine was off or not tracking)`);
+    if (rest.length)
+        out.push(rest.join(' · '));
+    return out.length ? out.join(' — ') : null;
+}
+
+// The newest weekly report of a provider (p.last_report), if well-formed and
+// recent: a report of a week that ended over 8 days ago is not "last week"
+// (`ai-credits report` still prints it, with its dates).
+function lastReport(p) {
+    const r = p.last_report;
+    if (!isPlainObject(r) || typeof r.id !== 'string' || typeof r.final_pct !== 'number')
+        return null;
+    const end = Date.parse(r.end);
+    if (Number.isNaN(end) || Date.now() - end > STATE_MAX_AGE_MS)
+        return null;
+    return r;
+}
+
+// "64% · busiest Thu" (after "last week")
+function lastWeekText(r) {
+    const peak = isPlainObject(r.peak_day) && typeof r.peak_day.day === 'string' ? ` · busiest ${r.peak_day.day}` : '';
+    return `${Math.round(r.final_pct)}%${peak}`;
 }
 
 const Indicator = GObject.registerClass(
@@ -317,6 +349,23 @@ class Indicator extends PanelMenu.Button {
         const now = Date.now();
         const seen = new Set();
         for (const p of snap.providers) {
+            // Weekly report: once per report id (kept while it is the newest one).
+            const r = lastReport(p);
+            if (r) {
+                const key = `report:${r.id}`;
+                seen.add(key);
+                if (s.weekly_report !== false && !isPlainObject(this._notified[key])) {
+                    const peak = isPlainObject(r.peak_day) && typeof r.peak_day.day === 'string'
+                        ? `, busiest ${r.peak_day.day}` : '';
+                    const vs = typeof r.vs_prev === 'number'
+                        ? ` (${r.vs_prev >= 0 ? '+' : ''}${Math.round(r.vs_prev)} vs the week before)` : '';
+                    this._notify(`${p.name} last week: ${Math.round(r.final_pct)}% used${peak}`,
+                        `${r.hit_limit === true ? 'Hit the limit' : 'Did not hit the limit'}${vs}. ` +
+                        'Details: ai-credits report');
+                }
+                // Recorded even when switched off, so enabling it later doesn't announce an old report.
+                this._notified[key] = {seen: now, report: true};
+            }
             if (p.stale)
                 continue;
             for (const w of p.windows) {
@@ -358,6 +407,12 @@ class Indicator extends PanelMenu.Button {
         // that is temporarily missing (offline, expired, error) keeps its
         // state, so alerts don't fire again after every outage.
         for (const [k, st] of Object.entries(this._notified)) {
+            if (k.startsWith('report:')) {
+                const lastSeen = isPlainObject(st) && typeof st.seen === 'number' ? st.seen : 0;
+                if (!seen.has(k) && now - lastSeen > STATE_MAX_AGE_MS)
+                    delete this._notified[k];
+                continue;
+            }
             const legacy = k.split(':').slice(2).join(':');
             const reset = Date.parse(isPlainObject(st) ? st.resets_at ?? legacy : legacy);
             const lastSeen = isPlainObject(st) && typeof st.seen === 'number' ? st.seen : 0;
@@ -472,6 +527,9 @@ class Indicator extends PanelMenu.Button {
             }
             for (const w of p.windows)
                 this._addWindow(w);
+            const report = snap.settings?.weekly_report !== false ? lastReport(p) : null;
+            if (report)
+                this._addText(`Last week ${lastWeekText(report)}`, 'aic-sub');
 
             const ex = p.extras ?? {};
             if (ex.extra_usage) {
@@ -498,8 +556,12 @@ class Indicator extends PanelMenu.Button {
         if (snap) {
             const copy = new PopupMenu.PopupMenuItem('Copy summary');
             copy.connect('activate', () => {
-                const txt = snap.providers.map(p => `${p.name}: ` +
-                    p.windows.map(w => `${w.label} ${Math.round(w.used_pct)}% (resets ${clock(w.resets_at)})`).join(', ')).join('\n');
+                const txt = snap.providers.map(p => {
+                    const report = snap.settings?.weekly_report !== false ? lastReport(p) : null;
+                    return `${p.name}: ` +
+                        p.windows.map(w => `${w.label} ${Math.round(w.used_pct)}% (resets ${clock(w.resets_at)})`).join(', ') +
+                        (report ? `; last week ${lastWeekText(report)}` : '');
+                }).join('\n');
                 St.Clipboard.get_default().set_text(St.ClipboardType.CLIPBOARD, txt);
             });
             this.menu.addMenuItem(copy);
@@ -551,7 +613,7 @@ class Indicator extends PanelMenu.Button {
             col.add_child(new St.Label({text: pt[0], style_class: pt[1] ? 'aic-alert' : 'aic-sub'}));
         if (w.trend_text)
             col.add_child(new St.Label({text: `24h  ${w.trend_text}`, style_class: 'aic-sub'}));
-        const top = topText(w.top);
+        const top = topText(w.top, w.coverage);
         if (top)
             col.add_child(new St.Label({text: top, style_class: 'aic-sub'}));
 

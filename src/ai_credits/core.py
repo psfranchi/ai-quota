@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import fcntl
 import json
+import math
 import os
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -11,7 +12,7 @@ from concurrent.futures import TimeoutError as FutureTimeout
 from dataclasses import fields
 from datetime import timedelta
 
-from . import history, pace, paths, usage_logs
+from . import history, pace, paths, report, usage_logs
 from .model import ProviderResult, Window, iso, parse_iso, utcnow
 from .providers import PROVIDERS
 
@@ -117,14 +118,32 @@ def _unavailable(enabled: list[str], cfg: dict, now, error: str) -> dict:
 
 def _settings(cfg: dict) -> dict:
     return {**{k: cfg["general"][k] for k in
-               ("refresh_seconds", "warn_pct", "crit_pct", "notify_pcts", "pace_alerts", "remind_unused")},
+               ("refresh_seconds", "warn_pct", "crit_pct", "notify_pcts", "pace_alerts", "remind_unused",
+                "weekly_report")},
             "panel_style": cfg.get("gnome", {}).get("panel_style", "percent")}
+
+
+def _finite(v):
+    """Non-finite numbers (NaN, Infinity) become None, so the snapshot is
+    always strict JSON (the extension's JSON.parse rejects NaN)."""
+    if isinstance(v, float) and not math.isfinite(v):
+        return None
+    if isinstance(v, dict):
+        return {k: _finite(x) for k, x in v.items()}
+    if isinstance(v, list):
+        return [_finite(x) for x in v]
+    return v
+
+
+def dumps(snap: dict, **kw) -> str:
+    return json.dumps(_finite(snap), allow_nan=False, **kw)
 
 
 def _from_cache(cached: dict, cfg: dict) -> dict:
     """A cached snapshot served without fetching, with the settings and the
     severities (warn_pct / crit_pct) of the current config, so a config change
     shows without a network fetch."""
+    cached = _finite(cached)
     cached["from_cache"] = True
     cached["settings"] = _settings(cfg)
     for p in cached["providers"]:
@@ -185,15 +204,58 @@ def breakdown_family(pid: str, wid: str) -> tuple[bool, str | None]:
     return False, None
 
 
-def _window_top(index: dict | None, pid: str, w: Window) -> list[dict] | None:
+def logged_used(used_pct: float, coverage) -> float:
+    """The part of a window's used % that the per-project estimates share:
+    the logged part when a coverage split is known, else all of it."""
+    logged = coverage.get("logged_pct") if isinstance(coverage, dict) else None
+    ok = isinstance(logged, (int, float)) and not isinstance(logged, bool) and math.isfinite(logged)
+    return min(used_pct, max(0.0, logged)) if ok else used_pct
+
+
+def _window_top(index: dict | None, pid: str, w: Window, coverage: dict | None = None) -> list[dict] | None:
     applies, family = breakdown_family(pid, w.id)
     if index is None or pid not in usage_logs.SOURCES or not applies:
         return None
     try:
         bounds = usage_logs.window_bounds(w.resets_at, w.window_seconds)
-        return usage_logs.breakdown(index, pid, *bounds, used_pct=w.used_pct, family=family) if bounds else None
+        return usage_logs.breakdown(index, pid, *bounds, used_pct=logged_used(w.used_pct, coverage),
+                                    family=family) if bounds else None
     except Exception:
         return None
+
+
+def _window_coverage(index: dict | None, rows: list[dict], pid: str, w: Window) -> dict | None:
+    """Logged vs unlogged share of a window (only where a breakdown applies)."""
+    applies, family = breakdown_family(pid, w.id)
+    if index is None or pid not in usage_logs.SOURCES or not applies:
+        return None
+    try:
+        return usage_logs.window_coverage(rows, index, pid, w.id, w.resets_at, w.window_seconds, w.used_pct,
+                                          family=family)
+    except Exception:
+        return None
+
+
+def _reports(results: list[ProviderResult], rows: list[dict], index: dict | None, now) -> dict[str, dict]:
+    """Build any missing weekly report (a weekly window reset, or a backfill)
+    and return the newest report per provider. Never fails the fetch. An
+    unreadable or oversized reports file is never appended to; a partial index
+    (parse budget ran out) postpones building to the next fetch."""
+    try:
+        reports = report.read()
+    except Exception:
+        reports = None
+    if reports is None:
+        return {}
+    for res in results:
+        weekly = next((w for w in res.windows if w.id == report.WINDOW_ID), None)
+        if res.status != "ok" or weekly is None or (index or {}).get("partial"):
+            continue
+        try:
+            reports = report.update(rows, index, res.id, weekly.window_seconds, reports, now=now)
+        except Exception:  # a report is a nice-to-have: skip it
+            continue
+    return {pid: r for pid in {res.id for res in results} if (r := report.latest(reports, pid))}
 
 
 def _acquire(fd: int, wait: bool) -> bool:
@@ -260,6 +322,7 @@ def _collect_locked(cfg: dict, force: bool, enabled: list[str]) -> dict:
     # Offline resilience: keep showing recent good data if a fetch fails or the
     # login expired (the expired note is kept so the login prompt still shows).
     prev = {p["id"]: p for p in (cached or {}).get("providers", [])}
+    last_reports = _reports(results, rows, index, now)
     out = []
     for res in results:
         old = _restore_stale(res, prev.get(res.id), now)
@@ -286,12 +349,17 @@ def _collect_locked(cfg: dict, force: bool, enabled: list[str]) -> dict:
             wd["trend"] = history.sparkline(rows, res.id, w.id)
             wd["trend_text"] = history.trend_text(rows, res.id, w.id, w.resets_at, w.window_seconds)
             reset = parse_iso(w.resets_at)
-            top = _window_top(index, res.id, w) if (res.status == "ok" or stale) and not (
-                stale and reset and reset <= now) else None
+            current = (res.status == "ok" or stale) and not (stale and reset and reset <= now)
+            cov = _window_coverage(index, rows, res.id, w) if current else None
+            if cov:
+                wd["coverage"] = cov
+            top = _window_top(index, res.id, w, cov) if current else None
             if top:
                 wd["top"] = top
+        if res.id in last_reports:
+            d["last_report"] = last_reports[res.id]
         out.append(d)
 
-    snapshot = _snapshot(out, cfg, now)
-    paths.write_private(_cache_file(), json.dumps(snapshot))
+    snapshot = _finite(_snapshot(out, cfg, now))
+    paths.write_private(_cache_file(), dumps(snapshot))
     return snapshot

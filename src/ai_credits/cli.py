@@ -8,7 +8,7 @@ import sys
 import urllib.parse
 from pathlib import Path
 
-from . import __version__, config, core, creds, history, http, paths, render, usage_logs
+from . import __version__, config, core, creds, history, http, paths, render, report, usage_logs
 from .model import iso, utcnow
 from .providers import PROVIDERS
 
@@ -97,6 +97,7 @@ def cmd_doctor(cfg: dict) -> int:
     print(f"  - cache    {paths.cache_dir()}")
     print(f"  - logindex {paths.cache_dir() / 'logindex.json'}")
     print(f"  - history  {paths.state_dir() / 'history.jsonl'}")
+    print(f"  - reports  {paths.state_dir() / 'reports.jsonl'}")
     for d in (paths.cache_dir(), paths.state_dir()):
         if d.exists() and (d.stat().st_mode & 0o077):
             ok = False
@@ -157,18 +158,26 @@ def cmd_breakdown(cfg: dict, args) -> int:
             if p.get("stale") and bounds[1] <= now:  # reset since the last good data
                 continue
             shown = True
-            rows = usage_logs.breakdown(index, p["id"], *bounds, used_pct=w["used_pct"], top=10, family=family)
+            cov = w.get("coverage") if isinstance(w.get("coverage"), dict) else None
+            # With a coverage split, the estimates share only the logged part of the window.
+            rows = usage_logs.breakdown(index, p["id"], *bounds, used_pct=core.logged_used(w["used_pct"], cov),
+                                        top=10, family=family)
             print(f"{render.clean(p['name'])} {render.clean(w['label'])}: {w['used_pct']:.0f}% used"
                   f" since {render.local_time(iso(bounds[0]), with_day=True)}")
             if not rows:
-                print("  no local usage logged in this window\n")
-                continue
-            print(f"  {'project':<28} {'model':<14} {'share':>6} {'est. %':>7}")
-            for r in rows:
-                name = render.clean(r["project"]) if r["project"] is not None else "(other)"
-                est = f"~{r['est_pct']:.0f}%" if r["est_pct"] is not None else "?"
-                print(f"  {name[:28]:<28} {render.clean(r['family'] or '')[:14]:<14}"
-                      f" {r['share_pct']:5.0f}% {est:>7}")
+                print("  no local usage logged in this window")
+            else:
+                print(f"  {'project':<28} {'model':<14} {'share':>6} {'est. %':>7}")
+                for r in rows:
+                    name = render.clean(r["project"]) if r["project"] is not None else "(other)"
+                    est = f"~{r['est_pct']:.0f}%" if r["est_pct"] is not None else "?"
+                    print(f"  {name[:28]:<28} {render.clean(r['family'] or '')[:14]:<14}"
+                          f" {r['share_pct']:5.0f}% {est:>7}")
+            for key, label, always in (("unlogged_pct", "unlogged (web, cloud, other machines)", True),
+                                       ("unattributed_pct", "unattributed (machine off / not tracking)", False)):
+                v = render._pct(cov, key)
+                if v is not None and (always or v > 0):
+                    print(f"  {label:<43} {'~' + format(v, '.0f') + '%':>14}")
             print()
     if not shown:
         print("No window data to break down (see `ai-credits status`).")
@@ -177,6 +186,27 @@ def cmd_breakdown(cfg: dict, args) -> int:
           " model), not exact quota accounting.")
     print("Estimates from this machine's Claude Code / Codex logs only; web, desktop and other machines"
           " aren't included.")
+    return 0
+
+
+def cmd_report(cfg: dict, args) -> int:
+    """The latest weekly report per provider (all stored ones with --all)."""
+    snap = core.collect(cfg, force=args.force)  # builds any missing report
+    names = {p["id"]: p["name"] for p in snap["providers"]}
+    reports = report.load()
+    shown = False
+    for pid, mod in PROVIDERS.items():
+        if args.provider and pid != args.provider:
+            continue
+        mine = sorted((r for r in reports if r["provider"] == pid), key=lambda r: r["end"], reverse=True)
+        for r in mine if args.all else mine[:1]:
+            print(render.report_text(r, names.get(pid, mod.NAME)) + "\n")
+            shown = True
+    if not shown:
+        print("No weekly report yet: one is written when a weekly window resets"
+              " (it needs local history of that window).")
+        return 1
+    print("Logged / unlogged shares are estimates from this machine's session logs and usage history.")
     return 0
 
 
@@ -234,6 +264,9 @@ def main(argv: list[str] | None = None) -> int:
     h.add_argument("--hours", type=_positive_hours, default=24)
     b = sub.add_parser("breakdown", parents=[common], help="estimated per-project share of each window")
     b.add_argument("--window", choices=("5h", "week"), help="only this window")
+    r = sub.add_parser("report", parents=[common], help="weekly report of the last ended weekly window")
+    r.add_argument("--provider", choices=tuple(PROVIDERS), help="only this provider")
+    r.add_argument("--all", action="store_true", help="every stored report, newest first")
     sub.add_parser("init-config", help=f"write default config to {config.path()}")
     c = sub.add_parser("config", help="get or set the settings the preferences window can change")
     csub = c.add_subparsers(dest="action", required=True)
@@ -260,13 +293,15 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_history(args)
     if args.cmd == "breakdown":
         return cmd_breakdown(cfg, args)
+    if args.cmd == "report":
+        return cmd_report(cfg, args)
     if args.cmd == "statusline" and not sys.stdin.isatty():
         sys.stdin.read()  # Claude Code pipes session JSON; we don't need it
 
     snap = core.collect(cfg, force=args.force)
     fmt = args.cmd or "status"
     if fmt == "json":
-        print(json.dumps(snap, indent=1))
+        print(core.dumps(snap, indent=1))
     elif fmt == "line":
         print(render.line(snap))
     elif fmt == "waybar":

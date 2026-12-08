@@ -72,6 +72,17 @@ class ConfigCliTests(unittest.TestCase):
         self.assertEqual(s["gnome.panel_style"]["choices"], ["percent", "bars", "compact"])
         self.assertEqual(s["general.notify_pcts"]["type"], "list")
         self.assertEqual(s["claude.enabled"], {"value": True, "type": "bool"})
+        self.assertEqual(s["general.weekly_report"], {"value": True, "type": "bool"})
+
+    def test_set_weekly_report(self):
+        self.write(USER_TOML)
+        rc, out, _ = self.run_cli("config", "set", "general.weekly_report", "false")
+        self.assertEqual((rc, out.strip()), (0, "general.weekly_report = false"))
+        self.assertIs(config.load()["general"]["weekly_report"], False)
+        self.assertIn("# keep this comment", config.path().read_text())
+        rc, _, err = self.run_cli("config", "set", "general.weekly_report", "1")
+        self.assertEqual(rc, 2)
+        self.assertIn("true or false", err)
 
     def test_set_round_trip_keeps_comments(self):
         self.write(USER_TOML)

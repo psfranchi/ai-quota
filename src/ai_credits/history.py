@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 from datetime import timedelta
 
@@ -87,6 +88,17 @@ def series(rows: list[dict], provider: str, window: str, hours: float) -> list[t
                 pts.append((t, float(r["u"]), r.get("r")))
     pts.sort(key=lambda p: p[0])
     return pts
+
+
+def instance_points(rows: list[dict], provider: str, window: str, resets_at: str | None) -> list[tuple]:
+    """(time, used %) readings of one window instance (same resets_at), oldest first."""
+    pts = []
+    for r in rows:
+        if r.get("p") == provider and r.get("w") == window and _same_reset(r.get("r"), resets_at):
+            t, u = parse_iso(r.get("t")), float(r["u"])
+            if t and math.isfinite(u):
+                pts.append((t, u))
+    return sorted(pts, key=lambda p: p[0])
 
 
 def _same_reset(a: str | None, b: str | None) -> bool:

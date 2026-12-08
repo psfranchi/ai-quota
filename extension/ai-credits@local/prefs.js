@@ -148,6 +148,8 @@ export default class AiCreditsPreferences extends ExtensionPreferences {
             'Remind when a weekly window resets soon with quota left');
         this._spin(alerts, s, 'general.remind_hours', 'Remind within', 'Hours before the weekly reset', 1);
         this._spin(alerts, s, 'general.remind_max_used_pct', 'Remind when used at most', 'Percent', 1);
+        this._switch(alerts, s, 'general.weekly_report', 'Weekly report',
+            'Notify with a summary when a weekly window resets, and show last week in the menu');
         page.add(alerts);
 
         const data = new Adw.PreferencesGroup({

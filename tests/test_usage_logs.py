@@ -110,9 +110,31 @@ class ParseTests(LogsHome):
         ev = [(e[1], e[3]) for e in self.events(self.update(), "codex")]
         self.assertEqual(ev, [("eps", 1040.0)])
 
+    def test_codex_meter_readings_numbers_only(self):
+        self.place("codex_meter.jsonl", self.codex / "2030/01/01/rollout-m.jsonl")
+        entry = next(iter(self.update()["codex"].values()))
+        t = int(datetime(2030, 1, 1, 12, 1, tzinfo=timezone.utc).timestamp() // 60)
+        # The repeated reading (12:01:01) is kept once; the malformed weekly one is skipped.
+        self.assertEqual(entry["meter"], [[t, "rl", 300, 10.0, 1893506400], [t, "rl", 10080, 30.0, 1893888000],
+                                          [t + 29, "rl", 300, 14.5, 1893506400]])
+        for m in entry["meter"]:
+            self.assertTrue(all(isinstance(v, (int, float)) for i, v in enumerate(m) if i != 1))
+        # Readings survive a reload and are validated like events.
+        self.assertEqual(next(iter(usage_logs.load_index()["codex"].values()))["meter"], entry["meter"])
+
+    def test_damaged_meter_entry_dropped(self):
+        paths.ensure_private_dir(paths.cache_dir())
+        good = {"inode": 1, "size": 0, "offset": 0, "state": {}, "events": [], "meter": [[1, "rl", 300, 5.0, 9]]}
+        bad = [{**good, "meter": [[1, "x", 300, 5.0, 9]]}, {**good, "meter": [[1, "rl", 300, "5", 9]]},
+               {**good, "meter": [[1, "rl", 300, True, 9]]}, {**good, "meter": {}}]
+        (paths.cache_dir() / "logindex.json").write_text(json.dumps(
+            {"version": usage_logs.INDEX_VERSION, "codex": {"good": good, **{f"b{i}": b for i, b in enumerate(bad)}}}))
+        self.assertEqual(list(usage_logs.load_index()["codex"]), ["good"])
+
     def test_index_holds_no_text_ids_or_paths(self):
         self.place("claude_session.jsonl", self.claude / "-home-fake-alpha/sess-SECRET-1.jsonl")
         self.place("codex_session.jsonl", self.codex / "2030/01/01/rollout-SECRET.jsonl")
+        self.place("codex_meter.jsonl", self.codex / "2030/01/01/rollout-SECRET-m.jsonl")
         self.update()
         f = paths.cache_dir() / "logindex.json"
         self.assertEqual(f.stat().st_mode & 0o777, 0o600)
@@ -347,6 +369,133 @@ class BreakdownTests(unittest.TestCase):
         self.assertEqual(usage_logs.codex_family("GPT-5\x1b-codex/"), "gpt-5-codex")
 
 
+def cov(logged, unlogged, unattributed=0.0):
+    return {"logged_pct": logged, "unlogged_pct": unlogged, "unattributed_pct": unattributed,
+            "approx": unattributed > 0}
+
+
+class CoverageTests(unittest.TestCase):
+    def test_three_buckets(self):
+        # 0 -> 10 at 10 (activity at 5, gap 10): logged; 10 -> 30 (no activity): unlogged;
+        # 30 -> 40 (activity at 70, gap 50 > 30): unattributed.
+        out = usage_logs.coverage([(10, 10.0), (20, 30.0), (80, 40.0)], [5, 70], 40.0, start_min=0)
+        self.assertEqual(out, cov(10.0, 20.0, 10.0))
+
+    def test_long_gap_ending_at_one_local_turn_is_unattributed(self):
+        # The reviewer's sim1: cloud use takes the window to 40% over days, then
+        # one local turn: not "40% logged".
+        start = 0
+        turn = 5 * 1440
+        out = usage_logs.coverage([(turn, 40.0), (turn + 55, 40.0), (turn + 90, 41.0)], [turn], 41.0,
+                                  start_min=start)
+        self.assertEqual(out, cov(0.0, 1.0, 40.0))
+        self.assertTrue(out["approx"])
+
+    def test_close_meter_readings_in_a_session_are_logged(self):
+        # Readings 5 min apart with local token activity between them.
+        out = usage_logs.coverage([(0, 10.0), (5, 12.0), (10, 15.0)], [3, 4, 9], 15.0, start_min=0)
+        self.assertEqual(out, cov(5.0, 10.0))
+
+    def test_rise_after_last_point_and_sum(self):
+        # After the last reading: unattributed with activity after it, else unlogged.
+        self.assertEqual(usage_logs.coverage([(10, 10.0)], [12], 16.0, start_min=0), cov(0.0, 10.0, 6.0))
+        self.assertEqual(usage_logs.coverage([(10, 10.0)], [], 16.0, start_min=0), cov(0.0, 16.0))
+        # A dip (jitter) is not counted twice; the three parts sum to the used %.
+        out = usage_logs.coverage([(10, 10.0), (11, 9.0), (12, 12.0)], [12], 12.0, start_min=0)
+        self.assertEqual(out, cov(2.0, 10.0))
+        for pts, local, used in (([(10, 3.33), (20, 6.67), (90, 10.01)], [15, 50], 10.0),
+                                 ([(5, 1.0), (7, 2.0)], [6], 33.3)):
+            out = usage_logs.coverage(pts, local, used, start_min=0)
+            self.assertAlmostEqual(out["logged_pct"] + out["unlogged_pct"] + out["unattributed_pct"], used, places=6)
+        self.assertIsNone(usage_logs.coverage([], [], None))
+        self.assertEqual(usage_logs.coverage([], [], 0.0, start_min=0), cov(0.0, 0.0))
+
+    def test_same_minute_points_merged(self):
+        out = usage_logs.coverage([(10, 5.0), (10, 8.0), (12, 9.0)], [11], 9.0, start_min=8)
+        self.assertEqual(out, cov(1.0, 8.0))
+
+    def window(self, rows, index, resets_at, used, wid="session", family=None, secs=18000, pid="codex"):
+        return usage_logs.window_coverage(rows, index, pid, wid, iso(resets_at), secs, used, family=family)
+
+    def test_window_coverage_history_meter_and_other_instances(self):
+        now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+        reset = now + timedelta(hours=2)          # window: now - 3h .. now + 2h
+        other = now - timedelta(hours=3, minutes=10)  # the previous instance
+        m = int(now.timestamp() // 60)
+
+        def row(mins_ago, u, r=reset):
+            return {"t": iso(now - timedelta(minutes=mins_ago)), "p": "codex", "w": "session", "u": u, "r": iso(r)}
+        rows = [row(200, 90.0, other), row(120, 10.0), row(60, 30.0), row(0, 35.0)]
+        events = [[m - 150, "a", "gpt", 1.0, ""], [m - 10, "a", "gpt", 1.0, ""]]
+        index = {"codex": {"f": {"events": events, "meter": []}}}
+        # 0 -> 10 (activity, gap 60): unattributed; 10 -> 30: unlogged; 30 -> 35 (activity, gap 60): unattributed.
+        self.assertEqual(self.window(rows, index, reset, 35.0), cov(0.0, 20.0, 15.0))
+        # Meter readings of this instance bracket the local turn closely; readings of
+        # another instance or window length are ignored. A reading is not activity itself.
+        epoch = int(reset.timestamp())
+        index["codex"]["f"]["meter"] = [[m - 12, "rl", 300, 31.0, epoch], [m - 8, "rl", 300, 34.0, epoch],
+                                        [m - 80, "rl", 300, 99.0, epoch - 18000],
+                                        [m - 70, "rl", 10080, 99.0, epoch], [m - 50, "rl", 300, 30.0, epoch]]
+        # ... 30 -> 31 at -12 (no activity in (-50, -12]): unlogged; 31 -> 34 (activity at -10, gap 4): logged.
+        self.assertEqual(self.window(rows, index, reset, 35.0), cov(3.0, 22.0, 10.0))
+
+    def test_meter_only_event_is_not_activity(self):
+        # A token_count with info null only carries the meter: no local activity.
+        log_dir = Path(tempfile.mkdtemp())
+        try:
+            log = log_dir / "r.jsonl"
+            log.write_text('{"timestamp":"2030-01-01T12:00:00.000Z","type":"event_msg","payload":{"type":'
+                           '"token_count","info":null,"rate_limits":{"primary":{"used_percent":40.0,'
+                           '"window_minutes":300,"resets_at":1893506400}}}}\n')
+            entry = usage_logs._read_file(str(log), None, usage_logs._codex_line, time.monotonic() + 5)
+        finally:
+            shutil.rmtree(log_dir)
+        self.assertEqual(entry["events"], [])
+        reset = datetime.fromtimestamp(1893506400, timezone.utc)
+        out = self.window([], {"codex": {"f": entry}}, reset, 40.0)
+        self.assertEqual(out, cov(0.0, 40.0))
+
+    def test_family_window(self):
+        now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+        reset = now + timedelta(days=2)
+        m = int(now.timestamp() // 60)
+        rows = [{"t": iso(now - timedelta(minutes=k)), "p": "claude", "w": "weekly_opus", "u": u, "r": iso(reset)}
+                for k, u in ((40, 5.0), (20, 8.0), (0, 12.0))]
+        # Sonnet activity doesn't count for the Opus window.
+        index = {"claude": {"f": {"events": [[m - 30, "a", "sonnet", 1.0, ""], [m - 5, "a", "opus", 1.0, ""]]}}}
+        out = self.window(rows, index, reset, 12.0, wid="weekly_opus", family="opus", secs=7 * 86400, pid="claude")
+        self.assertEqual(out, cov(4.0, 8.0))
+
+    def test_huge_reset_epoch_rejected(self):
+        entry = {"meter": [], "events": [], "state": {}}
+        usage_logs._meter({"primary": {"used_percent": 5.0, "window_minutes": 300, "resets_at": 2 ** 40},
+                           "secondary": {"used_percent": 5.0, "window_minutes": 10 ** 6, "resets_at": 1893506400}},
+                          1, entry)
+        usage_logs._meter({"primary": {"used_percent": float("nan"), "window_minutes": 300,
+                                       "resets_at": 1893506400}}, 1, entry)
+        self.assertEqual(entry["meter"], [])
+        self.assertFalse(usage_logs._valid_entry({"inode": 1, "size": 0, "offset": 0, "state": {}, "events": [],
+                                                  "meter": [[1, "rl", 300, 5.0, 2 ** 40]]}))
+        self.assertEqual(usage_logs.coverage([(1, 5.0)], [], 5.0, start_min=0), cov(0.0, 5.0))
+
+    def test_meter_stored_only_on_change(self):
+        entry = {"meter": [], "events": [], "state": {}}
+        rl = lambda u: {"primary": {"used_percent": u, "window_minutes": 300, "resets_at": 1893506400}}  # noqa: E731
+        for t, u in ((0, 5.0), (1, 5.0), (2, 5.0), (3, 6.0), (4, 6.0), (3 + usage_logs.METER_KEEP_MINUTES, 6.0)):
+            usage_logs._meter(rl(u), t, entry)
+        self.assertEqual([(m[0], m[3]) for m in entry["meter"]],
+                         [(0, 5.0), (3, 6.0), (3 + usage_logs.METER_KEEP_MINUTES, 6.0)])
+
+    def test_render_unlogged_text(self):
+        top = [{"project": "a", "share_pct": 100.0}]
+        self.assertEqual(render.top_text(top, cov(60.0, 35.0)),
+                         "of logged use: a 100% — unlogged ~35% (web/cloud/other machine)")
+        self.assertEqual(render.top_text(top, cov(60.0, 4.9)), "of logged use: a 100%")
+        self.assertEqual(render.top_text(None, cov(0.0, 40.0, 10.0)),
+                         "unlogged ~40% (web/cloud/other machine) · unattributed ~10% (machine was off or not tracking)")
+        self.assertEqual(render.top_text(None, None), "")
+
+
 class CollectBreakdownTests(LogsHome):
     def provider(self):
         def fetch(_cfg):
@@ -377,6 +526,10 @@ class CollectBreakdownTests(LogsHome):
         self.assertEqual(snap["version"], core.SCHEMA_VERSION)
         top = snap["providers"][0]["windows"][0]["top"]
         self.assertEqual([(t["project"], t["share_pct"]) for t in top], [("alpha", 62.5), ("beta", 37.5)])
+        # The only reading (40%) comes hours after the local activity: unattributed.
+        self.assertEqual(snap["providers"][0]["windows"][0]["coverage"], cov(0.0, 0.0, 40.0))
+        # Estimates share only the logged part (none here).
+        self.assertEqual([t["est_pct"] for t in top], [0.0, 0.0])
         self.assertIn("of logged use: alpha 62% · beta 38%", render.pretty(snap, color=False))
 
     def test_per_model_and_review_windows(self):

@@ -15,7 +15,9 @@ self-owned, auditable replacement for third-party usage widgets.
   - `core.py` — parallel fetch, file lock, cache (`min_fetch_seconds`), offline/stale fallback, history, pace.
   - `pace.py` — burn-rate projection (will a window run out before reset?).
   - `history.py` — JSONL history of percentages only; sparklines + recent rate.
-  - `usage_logs.py` — local "what used my quota" breakdown from Claude Code / Codex session logs (read-only, no network).
+  - `usage_logs.py` — local "what used my quota" breakdown from Claude Code / Codex session logs (read-only, no network),
+    plus the logged vs unlogged coverage estimate (history + Codex `rate_limits` meter readings).
+  - `report.py` — weekly report when a weekly window resets (`reports.jsonl`, append-only, 12 per provider); `last_report` in the snapshot.
   - `render.py` — `status` / `line` / `waybar` / `statusline` formats.
 - `extension/ai-credits@local/` — GNOME Shell 47–50 ESM extension. Runs `ai-credits json`, renders it, sends notifications. **Must never read credentials or do network I/O.**
   - `prefs.js` — preferences window (Adw/Gtk4). Only runs `ai-credits config get --json` / `config set` (argv, no shell); the CLI owns validation and writes `config.toml`. **Also must never read credentials or do network I/O.**
@@ -23,7 +25,7 @@ self-owned, auditable replacement for third-party usage widgets.
 
 ## Commands
 - Tests: `python3 -m unittest discover -s tests -v`
-- Run: `./bin/ai-credits [status|json|line|waybar|statusline|doctor|history|breakdown|config] [--force]`
+- Run: `./bin/ai-credits [status|json|line|waybar|statusline|doctor|history|breakdown|report|config] [--force]`
 - JS syntax check: `cp extension/ai-credits@local/extension.js /tmp/x.mjs && node --check /tmp/x.mjs` (same for `prefs.js`)
 - Install for user: `./install.sh` (pinned copy of committed HEAD; `--dev` symlinks the working tree; Wayland needs re-login to load the extension)
 - Extension logs: `journalctl --user -b -o cat /usr/bin/gnome-shell | grep -iE 'ai-credits|JS ERROR'`

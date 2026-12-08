@@ -842,6 +842,7 @@ class CliTests(TempHome):
         self.assertIn("SSL_CERT_FILE", text)
         self.assertIn("Local session logs", text)
         self.assertIn("logindex.json", text)
+        self.assertIn("reports.jsonl", text)
 
     def run_breakdown(self, argv, snap, index, age=5.0):
         out = io.StringIO()
@@ -872,6 +873,22 @@ class CliTests(TempHome):
         rc, _, out = self.run_breakdown(["breakdown"], snap, {})
         self.assertEqual(rc, 0)
         self.assertIn("no local usage logged", out)
+
+    def test_breakdown_unlogged_row(self):
+        reset = iso(utcnow() + timedelta(hours=2))
+        w = {**win(), "used_pct": 50.0, "resets_at": reset, "window_seconds": 18000,
+             "coverage": {"logged_pct": 15.0, "unlogged_pct": 35.0, "approx": True}}
+        t = int(utcnow().timestamp() // 60) - 5
+        index = {"claude": {"k": {"events": [[t, "alpha", "opus", 300.0, ""], [t, "beta", "sonnet", 100.0, ""]]}}}
+        rc, _, out = self.run_breakdown(["breakdown"], snap_of(prov(windows=[w])), index)
+        self.assertEqual(rc, 0)
+        # The estimates share the logged 15%; the unlogged 35% gets its own row.
+        self.assertRegex(out, r"alpha\s+opus\s+75%\s+~11%")
+        self.assertRegex(out, r"unlogged \(web, cloud, other machines\)\s+~35%")
+        # No local usage at all: the unlogged row still shows.
+        rc, _, out = self.run_breakdown(["breakdown"], snap_of(prov(windows=[w])), {})
+        self.assertIn("no local usage logged in this window", out)
+        self.assertIn("~35%", out)
 
     def test_breakdown_without_index_after_fetch(self):
         # Still no index after the forced fetch (e.g. an unwritable cache dir).

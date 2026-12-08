@@ -4,6 +4,41 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.5.0] - 2026-12-08
+
+### Added
+- Weekly report: when a provider's weekly window resets, `ai-credits` writes a report of the window
+  that ended (final %, busiest local weekday, whether it hit the limit or the pace warned, top 3
+  logged projects, logged vs unlogged share, change vs the previous week) to
+  `~/.local/state/ai-credits/reports.jsonl` (append-only, mode 600, last 12 per provider). One per
+  (provider, reset time). When a reset was missed, the next fetch builds the report of the latest
+  ended week that history holds at least two readings of (older weeks are not filled in).
+  - `ai-credits report [--provider claude|codex] [--all]` prints it.
+  - The snapshot gains an additive `last_report` per provider (schema stays 1).
+  - The GNOME extension sends one notification per report and shows "Last week 64% · busiest Thu"
+    in the menu (and in Copy summary) for 8 days after the week ended. `[general] weekly_report`
+    (also in the preferences window and `config set`) set to false turns both off; reports are
+    still recorded.
+- Logged vs unlogged coverage: each window gets an additive `coverage`
+  (`logged_pct`, `unlogged_pct`, `unattributed_pct`, `approx`; the three sum to the used %). A rise
+  of the window's % between two readings is logged when this machine's Claude Code / Codex logs
+  show token activity between readings at most 30 min apart, unlogged when they show none (web,
+  cloud tasks, other machines), and unattributed when there was activity but the readings are
+  further apart. `approx` is true when anything is unattributed. From 5% of the window the
+  breakdown line adds "— unlogged ~35% (web/cloud/other machine) · unattributed ~10% (machine was
+  off or not tracking)"; `ai-credits breakdown` adds rows for both, and the per-project estimates
+  (CLI and snapshot) share only the logged part.
+- Codex: the quota meter readings in the session logs (`rate_limits` used % and reset time) are
+  kept in the log index, numbers only (stored when the % changes, or every 10 min), as extra
+  readings for the Codex coverage. A reading alone is not local activity.
+  The log index format is now 3, so it is rebuilt once after upgrading.
+- `ai-credits doctor` lists `reports.jsonl` under the files written.
+
+### Changed
+- GNOME extension metadata: `version` 5, `version-name` "0.5.0".
+- The JSON snapshot (cache file and `ai-credits json`) is always strict JSON: a non-finite number
+  (NaN, Infinity) becomes `null`, so it can never break the extension's parser.
+
 ## [0.4.0] - 2026-12-08
 
 ### Added

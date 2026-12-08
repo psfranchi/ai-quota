@@ -10,6 +10,8 @@ import sys
 
 from .model import parse_iso, utcnow
 
+SHOW_UNLOGGED_PCT = 5  # the UI mentions unlogged / unattributed use from this % of the window
+
 COLORS = {"normal": "32", "warning": "33", "critical": "31", "unknown": "90"}
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 
@@ -83,17 +85,64 @@ def remind_text(r: dict | None) -> str:
     return f"{unused:.0f}% unused, resets in {left}"
 
 
-def top_text(top) -> str:
-    """'of logged use: ai_credits 62% · notes 25% · other 13%': shares of the usage
-    logged on this machine (web, desktop and other machines aren't in the logs)."""
-    if not top:
-        return ""
+def _pct(coverage, key) -> float | None:
+    v = coverage.get(key) if isinstance(coverage, dict) else None
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def unlogged_text(coverage) -> str:
+    """'unlogged ~35% (web/cloud/other machine) · unattributed ~10% (machine was
+    off or not tracking)', each part from SHOW_UNLOGGED_PCT % of the window."""
     parts = []
-    for t in top:
+    u, x = _pct(coverage, "unlogged_pct"), _pct(coverage, "unattributed_pct")
+    if u is not None and u >= SHOW_UNLOGGED_PCT:
+        parts.append(f"unlogged ~{u:.0f}% (web/cloud/other machine)")
+    if x is not None and x >= SHOW_UNLOGGED_PCT:
+        parts.append(f"unattributed ~{x:.0f}% (machine was off or not tracking)")
+    return " · ".join(parts)
+
+
+def top_text(top, coverage=None) -> str:
+    """'of logged use: ai_credits 62% · notes 25% · other 13%': shares of the usage
+    logged on this machine (web, desktop and other machines aren't in the logs),
+    then ' — unlogged ~35% (web/cloud/other machine)' when that part is large."""
+    parts = []
+    for t in top or []:
         name = clean(t["project"]) if t.get("project") is not None else "other"
         pct = t.get("share_pct")
         parts.append(f"{name} {pct:.0f}%" if isinstance(pct, (int, float)) else name)
-    return "of logged use: " + " · ".join(parts)
+    logged = "of logged use: " + " · ".join(parts) if parts else ""
+    return " — ".join(x for x in (logged, unlogged_text(coverage)) if x)
+
+
+def _date_range(start, end) -> str:
+    """'Dec 1–8' (local dates; the end is the reset moment)."""
+    a, b = start.astimezone(), end.astimezone()
+    tail = f"{b.day}" if (a.year, a.month) == (b.year, b.month) else f"{b.strftime('%b')} {b.day}"
+    return f"{a.strftime('%b')} {a.day}–{tail}"
+
+
+def report_text(r: dict, name: str) -> str:
+    """A weekly report (report.build) as three short lines."""
+    start, end = parse_iso(r.get("start")), parse_iso(r.get("end"))
+    when = f" ({_date_range(start, end)})" if start and end else ""
+    vs = r.get("vs_prev")
+    vs = f" ({vs:+.0f} vs prior week)" if isinstance(vs, (int, float)) else ""
+    lines = [f"{clean(name)} weekly{when}: {r['final_pct']:.0f}% used{vs}"]
+    peak = r.get("peak_day")
+    busy = f"busiest: {clean(peak['day'])} +{peak['rise']:.0f}%" if isinstance(peak, dict) else ""
+    days = r.get("days_to_limit")
+    if r.get("hit_limit"):
+        limit = f"hit the limit after {days:.1f} days" if isinstance(days, (int, float)) else "hit the limit"
+    elif r.get("pace_warned"):
+        limit = "didn't hit the limit (the pace warned it might)"
+    else:
+        limit = "didn't hit the limit"
+    lines.append("  " + " · ".join(x for x in (busy, limit) if x))
+    top = top_text(r.get("top"), r.get("coverage"))
+    if top:
+        lines.append(f"  {top}")
+    return "\n".join(lines)
 
 
 def _status_note(p: dict) -> str:
@@ -123,7 +172,7 @@ def pretty(snap: dict, color: bool | None = None) -> str:
                                           trend and f"24h {trend}") if x)
             if extra:
                 lines.append(f"  {'':<10} {extra}")
-            top = top_text(w.get("top"))
+            top = top_text(w.get("top"), w.get("coverage"))
             if top:
                 lines.append(f"  {'':<10} {top}")
         ex = p.get("extras") or {}

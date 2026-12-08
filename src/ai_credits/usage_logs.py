@@ -5,6 +5,8 @@ this module keeps only, per turn: the minute, basename(cwd), the model family
 and an estimated cost unit. The incremental index never holds full paths,
 session / request / account ids or message text (files are keyed by a
 truncated hash of their path, Claude rows de-duplicated by a truncated hash).
+Codex logs also carry the quota meter itself (rate_limits): those readings are
+kept as numbers only (minute, window length, used %, reset epoch).
 
 Units are an estimate of how subscription quota is charged, so the output is a
 *share*, never an exact percentage.
@@ -14,17 +16,19 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import stat
 import time
+from bisect import bisect_right
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from . import paths
+from . import history, paths
 from .model import parse_iso
 
-INDEX_VERSION = 2  # 2: Codex events carry a dedup key; older indexes are re-parsed
+INDEX_VERSION = 3  # 2: Codex events carry a dedup key; 3: Codex meter readings. Older: re-parsed
 WINDOW_DAYS = 7          # skip files not modified within the longest window
 KEEP_DAYS = 8            # prune events older than this
 PARSE_BUDGET_SECONDS = 5.0
@@ -85,6 +89,37 @@ def _minute(ts) -> int | None:
     return int(t.timestamp() // 60) if t else None
 
 
+MAX_WINDOW_MINUTES = 20160   # two weeks
+MAX_EPOCH = 2 ** 33
+METER_KEEP_MINUTES = 10      # an unchanged reading is stored again after this long
+
+
+def _valid_meter(mins, used, reset) -> bool:
+    return (_int(mins) and 0 < mins <= MAX_WINDOW_MINUTES and _int(reset) and 0 < reset < MAX_EPOCH
+            and isinstance(used, (int, float)) and not isinstance(used, bool) and math.isfinite(used)
+            and 0 <= used <= 1000)
+
+
+def _meter(rate_limits, t: int, entry: dict) -> None:
+    """Codex rate_limits readings: [minute, "rl", window minutes, used %, reset epoch].
+    Numbers only. Stored when the used % or the reset changed since the file's
+    last reading of that window, or METER_KEEP_MINUTES after it (so a rise
+    stays bracketed by close readings without storing every turn)."""
+    if not isinstance(rate_limits, dict):
+        return
+    for key in ("primary", "secondary"):
+        w = rate_limits.get(key)
+        if not isinstance(w, dict):
+            continue
+        mins, used, reset = w.get("window_minutes"), w.get("used_percent"), w.get("resets_at")
+        if not _valid_meter(mins, used, reset):
+            continue
+        m = [t, "rl", mins, round(float(used), 1), reset]
+        last = next((x for x in reversed(entry["meter"]) if x[2] == mins), None)
+        if last is None or last[3] != m[3] or last[4] != reset or t - last[0] >= METER_KEEP_MINUTES:
+            entry["meter"].append(m)
+
+
 # ---------- per-line parsers (pure) ----------
 
 def _claude_line(raw: bytes, entry: dict) -> None:
@@ -138,9 +173,11 @@ def _codex_line(raw: bytes, entry: dict) -> None:
         return
     if kind != "event_msg" or p.get("type") != "token_count":
         return
+    t = _minute(r.get("timestamp"))
+    if t is not None:
+        _meter(p.get("rate_limits"), t, entry)
     info = p.get("info")
     tot = info.get("total_token_usage") if isinstance(info, dict) else None
-    t = _minute(r.get("timestamp"))
     if not isinstance(tot, dict) or t is None:
         return
     cur = [_num(tot, "input_tokens"), _num(tot, "cached_input_tokens"),
@@ -178,7 +215,7 @@ PARSERS = {"claude": _claude_line, "codex": _codex_line}
 # ---------- incremental file reading ----------
 
 def _new_entry(ino: int) -> dict:
-    return {"inode": ino, "size": 0, "offset": 0, "events": [], "state": {}}
+    return {"inode": ino, "size": 0, "offset": 0, "events": [], "meter": [], "state": {}}
 
 
 def _read_file(path: str, old: dict | None, parse, deadline: float) -> dict | None:
@@ -202,7 +239,8 @@ def _read_file(path: str, old: dict | None, parse, deadline: float) -> dict | No
         if same:
             if old["offset"] == st.st_size and "head" in old:
                 return old
-            entry = {**old, "events": [list(e) for e in old["events"]], "state": dict(old["state"])}
+            entry = {**old, "events": [list(e) for e in old["events"]],
+                     "meter": [list(m) for m in old.get("meter", [])], "state": dict(old["state"])}
         else:  # new, replaced (inode), truncated (size) or recreated (head): parse from the start
             entry = _new_entry(st.st_ino)
         os.lseek(fd, entry["offset"], os.SEEK_SET)
@@ -272,7 +310,10 @@ def _valid_entry(v) -> bool:
             and isinstance(v.get("head", ""), str)
             and all(isinstance(e, list) and len(e) == 5 and _int(e[0]) and isinstance(e[1], str)
                     and isinstance(e[2], str) and isinstance(e[3], (int, float)) and isinstance(e[4], str)
-                    for e in v["events"]))
+                    for e in v["events"])
+            and isinstance(v.get("meter", []), list)
+            and all(isinstance(m, list) and len(m) == 5 and _int(m[0]) and m[1] == "rl"
+                    and _valid_meter(m[2], m[3], m[4]) for m in v.get("meter", [])))
 
 
 def index_age() -> float | None:
@@ -300,14 +341,16 @@ def load_index() -> dict:
 
 def update(bcfg: dict, now: datetime | None = None, budget: float = PARSE_BUDGET_SECONDS) -> dict:
     """Bring the index up to date with the logs and save it. Returns
-    {source: {file_key: entry}}. The budget covers the whole scan: files not
-    reached in time keep their previous entry and are picked up next run."""
+    {source: {file_key: entry}}, plus "partial": True when the budget ran out.
+    The budget covers the whole scan: files not reached in time keep their
+    previous entry and are picked up next run."""
     now_ts = (now.timestamp() if now else time.time())
     deadline = time.monotonic() + budget
     cutoff_file = now_ts - WINDOW_DAYS * 86400
     cutoff_min = int(now_ts // 60) - KEEP_DAYS * 1440
     old = load_index()
     new = {}
+    partial = False
     for src in SOURCES:
         root = Path(bcfg.get(f"{src}_logs") or DEFAULT_LOGS[src]).expanduser()
         prev, cur = old.get(src, {}), {}
@@ -316,12 +359,16 @@ def update(bcfg: dict, now: datetime | None = None, budget: float = PARSE_BUDGET
                 key = _short_hash(p)
                 cur[key] = _read_file(p, prev.get(key), PARSERS[src], deadline) or prev.get(key)
         if time.monotonic() > deadline:  # scan cut short: keep what we didn't reach
+            partial = True
             for key, entry in prev.items():
                 cur.setdefault(key, entry)
         new[src] = {k: v for k, v in cur.items() if v}
         for entry in new[src].values():
             entry["events"] = [e for e in entry["events"] if e[0] >= cutoff_min]
+            entry["meter"] = [m for m in entry.get("meter", []) if m[0] >= cutoff_min]
     paths.write_private(_index_file(), json.dumps({"version": INDEX_VERSION, **new}, separators=(",", ":")))
+    if partial:
+        new["partial"] = True  # in memory only: e.g. a weekly report waits for a complete index
     return new
 
 
@@ -371,3 +418,92 @@ def window_bounds(resets_at: str | None, window_seconds: int | None):
     if not reset or not window_seconds:
         return None
     return reset - timedelta(seconds=window_seconds), reset
+
+
+# ---------- logged vs unlogged coverage ----------
+
+METER_RESET_TOLERANCE = 90  # seconds between a meter's reset epoch and the window's resets_at
+BRACKET_GAP_MINUTES = 30    # a rise this close to local activity is credited to it
+
+
+def coverage(points: list[tuple[int, float]], local_minutes, used_now: float | None,
+             start_min: int | None = None) -> dict | None:
+    """Split a window's used % by where each rise happened. points: (minute,
+    used %) readings of one window instance (history rows, Codex meter
+    readings); local_minutes: minutes of local token activity (not meter
+    readings). For each rise between consecutive readings t_i < t_j (the first
+    from 0 at the window start, start_min):
+      - no local activity in (t_i, t_j]: unlogged (web, cloud, other machines);
+      - activity and t_j - t_i <= BRACKET_GAP_MINUTES: logged;
+      - activity but a longer gap: unattributed (can't tell which part was local).
+    A rise past the last reading up to used_now is unlogged without activity
+    after it, else unattributed. logged and unattributed are scaled to used_now;
+    unlogged is the rest, so the three sum to used_now."""
+    merged: dict[int, float] = {}
+    for t, u in points:
+        merged[t] = max(u, merged.get(t, u))
+    pts = sorted(merged.items())
+    if not pts and used_now is None:
+        return None
+    local = sorted(set(local_minutes))
+
+    def active(lo, hi) -> bool:  # any local activity in (lo, hi]
+        i = bisect_right(local, lo)
+        return i < len(local) and local[i] <= hi
+
+    prev_t = start_min if start_min is not None else (pts[0][0] if pts else 0)
+    prev_u = 0.0
+    parts = {"logged": 0.0, "unlogged": 0.0, "unattributed": 0.0}
+    for t, u in pts:
+        rise = u - prev_u
+        if rise > 0:
+            if not active(prev_t, t):
+                parts["unlogged"] += rise
+            elif t - prev_t <= BRACKET_GAP_MINUTES:
+                parts["logged"] += rise
+            else:
+                parts["unattributed"] += rise
+        prev_t, prev_u = t, max(prev_u, u)
+    if isinstance(used_now, (int, float)) and used_now > prev_u:
+        after = bisect_right(local, prev_t) < len(local)
+        parts["unattributed" if after else "unlogged"] += used_now - prev_u
+    target = used_now if isinstance(used_now, (int, float)) and math.isfinite(used_now) else prev_u
+    total = sum(parts.values())
+    scale = target / total if total > 0 else 0.0
+    logged = max(0.0, round(parts["logged"] * scale, 1))
+    unattributed = max(0.0, round(parts["unattributed"] * scale, 1))
+    unlogged = max(0.0, round(target - logged - unattributed, 1))
+    return {"logged_pct": logged, "unlogged_pct": unlogged, "unattributed_pct": unattributed,
+            "approx": unattributed > 0}
+
+
+def meter_points(index: dict, provider: str, resets_at: str | None, window_seconds: int | None,
+                 lo: int, hi: int) -> list[tuple[int, float]]:
+    """(minute, used %) Codex meter readings of the window instance ending at resets_at."""
+    reset = parse_iso(resets_at)
+    if not reset or not window_seconds:
+        return []
+    out = []
+    for entry in index.get(provider, {}).values():
+        for m in entry.get("meter", []):
+            if (m[2] * 60 == window_seconds and abs(m[4] - reset.timestamp()) <= METER_RESET_TOLERANCE
+                    and lo <= m[0] <= hi):
+                out.append((m[0], float(m[3])))
+    return out
+
+
+def window_coverage(rows: list[dict], index: dict, provider: str, window_id: str, resets_at: str | None,
+                    window_seconds: int | None, used_now: float | None, family: str | None = None) -> dict | None:
+    """coverage() for one window instance, from history rows, (Codex, whole
+    window only) meter readings and the local token events in the index."""
+    bounds = window_bounds(resets_at, window_seconds)
+    if not bounds:
+        return None
+    start, end = bounds
+    lo, hi = int(start.timestamp() // 60), int(end.timestamp() // 60)
+    pts = [(int(t.timestamp() // 60), u) for t, u in history.instance_points(rows, provider, window_id, resets_at)
+           if lo <= int(t.timestamp() // 60) <= hi]
+    meter = meter_points(index, provider, resets_at, window_seconds, lo, hi) if family is None else []
+    local = [e[0] for entry in index.get(provider, {}).values() for e in entry["events"]
+             if lo <= e[0] < hi and (family is None or e[2] == family)]
+    return coverage(pts + meter, local, used_now, start_min=lo)

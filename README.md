@@ -39,7 +39,8 @@ Wayland: log out and back in after an upgrade that changes the extension. See `C
 | `ai-credits waybar` | waybar custom-module JSON |
 | `ai-credits statusline` | Claude Code status line |
 | `ai-credits history --hours 48` | trends from local history |
-| `ai-credits breakdown [--window 5h\|week]` | estimated share of each window per project and model |
+| `ai-credits breakdown [--window 5h\|week]` | estimated share of each window per project and model, plus the unlogged part |
+| `ai-credits report [--provider claude\|codex] [--all]` | weekly report of the last ended weekly window |
 | `ai-credits config get` / `config set SECTION.KEY VALUE` | read / change the settings the preferences window offers |
 | `ai-credits --force …` / `ai-credits json --force` | skip the 60 s cache |
 
@@ -64,8 +65,12 @@ Claude Code status line, in `~/.claude/settings.json`:
   logs, opened read-only and never following symlinks. Those logs contain your conversations;
   only the minute, the project folder *name* (basename of the working directory), the model
   family and token counts are kept, in `~/.cache/ai-credits/logindex.json` (mode 600). Never
-  message text, full paths, session, request or account IDs. Turn it off with
-  `[breakdown] enabled = false` in the config; then the logs are never opened.
+  message text, full paths, session, request or account IDs. Codex logs also carry the quota
+  meter (`rate_limits`); only its readings are kept (minute, window length, used %, reset time).
+  Turn it off with `[breakdown] enabled = false` in the config; then the logs are never opened.
+- **Weekly reports** (`~/.local/state/ai-credits/reports.jsonl`, mode 600, append-only, the last 12
+  per provider) hold only percentages, timestamps, weekday names, model families and project
+  folder names.
 
 ## Terms note
 There is no official usage API for subscription plans. To read your own usage this tool calls
@@ -85,6 +90,30 @@ to such use at any time; it is your account and your call.
   Claude Code / Codex *on this machine*; claude.ai, the desktop apps and other machines aren't in
   those logs. An estimate: token counts weighted by model (Opus costs more than Haiku), not the
   provider's exact accounting.
+- **Logged vs unlogged:** each rise of a window's % between two readings (local history, and for
+  Codex the quota meter its logs record at each turn) falls in one of three buckets:
+  - *logged*: Claude Code / Codex token activity on this machine between two readings at most
+    30 min apart;
+  - *unlogged*: no local activity between the readings (claude.ai, chatgpt.com, Codex cloud tasks,
+    other machines);
+  - *unattributed*: local activity, but the readings are further apart, so it can't tell which part
+    was local (e.g. the machine was off or ai-credits wasn't running).
+
+  From 5% of the window the menu says so: "of logged use: ai_credits 62% · notes 38% — unlogged
+  ~35% (web/cloud/other machine) · unattributed ~10% (machine was off or not tracking)".
+  `ai-credits breakdown` adds "unlogged" and "unattributed" rows, and its per-project estimates
+  share only the logged part. The more often ai-credits runs, the less is unattributed.
+- **Weekly report:** when a weekly window resets, a notification ("Claude last week: 64% used,
+  busiest Thu") and a "Last week 64% · busiest Thu" line in the menu. `ai-credits report` prints it:
+  ```
+  Claude weekly (Dec 1–8): 64% used (+12 vs prior week)
+    busiest: Thu +22% · didn't hit the limit
+    of logged use: ai_credits 70% · notes 20% · other 10% — unlogged ~8% (web/cloud/other machine)
+  ```
+  Built from local history, so the first one appears once history covers an ended weekly window
+  with at least two readings. A missed reset is caught up at the next fetch (the latest ended week only).
+  The menu shows it for 8 days after the week ended. `weekly_report = false` in `[general]` turns off the notification
+  and the menu line; reports are still recorded.
 - **Use it or lose it:** a reminder when a weekly window resets within 12 h with at most 50%
   used ("Codex 7d: 70% unused, resets in 6h"). `remind_unused`, `remind_hours`,
   `remind_max_used_pct` in `[general]`.
@@ -104,7 +133,7 @@ GNOME Extensions app → **AI Credits** → ⚙ opens a preferences window:
 - **Panel:** top-bar style (`percent`: each provider's highest %; `bars`: tiny 5h and weekly bars;
   `compact`: only the worst %) and refresh interval.
 - **Alerts:** warning / critical %, notification thresholds, pace alerts and the "Tight" %, the
-  unused-quota reminder.
+  unused-quota reminder, the weekly report.
 - **Data:** Claude, Codex and the usage breakdown on or off.
 
 Changes apply within a few seconds. The window does not edit the file itself: it runs

@@ -33,6 +33,9 @@ history_days = 8
 remind_unused = true
 remind_hours = 12
 remind_max_used_pct = 50
+# Weekly report: a notification and a "last week" menu line when a weekly
+# window resets. Reports are always recorded (see `ai-credits report`).
+weekly_report = true
 
 [claude]
 enabled = true
@@ -83,7 +86,7 @@ MAX_NOTIFY_PCTS = 20
 # may change. Path settings (credentials, *_logs) stay hand-edit only.
 EDITABLE = {
     "general": ("refresh_seconds", "warn_pct", "crit_pct", "notify_pcts", "pace_alerts", "pace_warn_pct",
-                "remind_unused", "remind_hours", "remind_max_used_pct"),
+                "remind_unused", "remind_hours", "remind_max_used_pct", "weekly_report"),
     "claude": ("enabled",),
     "codex": ("enabled",),
     "breakdown": ("enabled",),
@@ -107,7 +110,7 @@ def _valid(section: str, key: str, value):
                 isinstance(v, (int, float)) and not isinstance(v, bool) and 0 < v <= 1000 for v in value):
             raise ValueError(f"[{section}] {key} must be a list of at most {MAX_NOTIFY_PCTS} numbers")
         return [float(v) if isinstance(v, float) else int(v) for v in value]
-    if key in ("pace_alerts", "enabled", "remind_unused"):
+    if key in ("pace_alerts", "enabled", "remind_unused", "weekly_report"):
         if not isinstance(value, bool):
             raise ValueError(f"[{section}] {key} must be true or false")
         return value
