@@ -8,7 +8,7 @@ alwaysApply: true
 ## Commands
 
 - Test: `python3 -m unittest discover -s tests -v`
-- Lint/syntax: `python3 -m compileall -q src tests`; `cp extension/ai-credits@local/extension.js /tmp/aic.mjs && node --check /tmp/aic.mjs`; `shellcheck install.sh uninstall.sh`
+- Lint/syntax: `python3 -m compileall -q src tests`; `cp extension/ai-credits@local/extension.js /tmp/aic.mjs && node --check /tmp/aic.mjs` (same for `prefs.js`); `shellcheck install.sh uninstall.sh`
 - Run: `./bin/ai-credits --force`
 - Install: `./install.sh`
 
@@ -19,7 +19,7 @@ alwaysApply: true
 
 ## Do
 
-- Keep Python stdlib-only and the extension free of network/credential access.
+- Keep Python stdlib-only and the extension (`extension.js`, `prefs.js`) free of network/credential access.
 - Add a fixture + test for every provider/parse change.
 - Keep the `ai-credits json` snapshot backward compatible (bump `SCHEMA_VERSION` otherwise).
 

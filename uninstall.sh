@@ -1,14 +1,27 @@
 #!/usr/bin/env bash
 set -euo pipefail
+ROOT="$(cd "$(dirname "$0")" && pwd)"
+ROOT_REAL="$(cd "$ROOT" && pwd -P)"
 UUID="ai-credits@local"
 EXT_LINK="$HOME/.local/share/gnome-shell/extensions/$UUID"
 BIN_LINK="$HOME/.local/bin/ai-credits"
 SHARE="$HOME/.local/share/ai-credits"
 gnome-extensions disable "$UUID" 2>/dev/null || true
-# Only remove our links; a real file or directory there is not ours.
+# Only remove our links: ones resolving into a pinned copy ($SHARE) or into this
+# checkout (--dev). A real file, a link to somewhere else or a target with ".."
+# in it is not ours.
+SHARE_REAL="$(realpath -m -- "$SHARE")"
 for link in "$BIN_LINK" "$EXT_LINK"; do
   if [ -L "$link" ]; then
-    rm -f -- "$link"
+    target="$(readlink -- "$link")"
+    resolved="$(realpath -m -- "$link")"
+    case "/$target/" in
+      */../*) resolved="" ;;
+    esac
+    case "$resolved" in
+      "$SHARE_REAL"/*|"$ROOT_REAL"/*) rm -f -- "$link" ;;
+      *) echo "WARNING: $link points to $target (not installed by us); left in place." >&2 ;;
+    esac
   elif [ -e "$link" ]; then
     echo "WARNING: $link is not a symlink (not installed by us); left in place." >&2
   fi

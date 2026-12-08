@@ -71,6 +71,45 @@ class ParseTests(LogsHome):
         # (1000-400) + 0.1 x 400 + 4 x 100 = 1040; repeat counts nothing; then +520.
         self.assertEqual(ev, [("gamma", "gpt-9-codex", 1040.0), ("gamma", "gpt-9-codex", 520.0)])
 
+    def test_codex_resumed_file_counts_only_its_own_turns(self):
+        # A resumed rollout starting with the earlier session's running total
+        # (50 000) counts only the first turn's last_token_usage, then increases.
+        self.place("codex_resumed.jsonl", self.codex / "2030/01/01/rollout-resumed.jsonl")
+        ev = [(e[1], e[3]) for e in self.events(self.update(), "codex")]
+        self.assertEqual(ev, [("delta", 1000.0), ("delta", 500.0)])
+
+    def test_codex_fork_copy_counted_once(self):
+        # A fork / resume copies the earlier file's token_count events verbatim,
+        # then works on (here in another folder): only the new event counts extra.
+        self.place("codex_session.jsonl", self.codex / "2030/01/01/rollout-a.jsonl")
+        fork = self.codex / "2030/01/01/rollout-b.jsonl"
+        fork.write_text((FIX / "codex_session.jsonl").read_text()
+                        + '{"timestamp":"2030-01-01T12:15:00.000Z","type":"turn_context","payload":'
+                          '{"cwd":"/home/fake/projects/zeta","model":"gpt-9-codex"}}\n'
+                          '{"timestamp":"2030-01-01T12:20:00.000Z","type":"event_msg","payload":{"type":"token_count",'
+                          '"info":{"total_token_usage":{"input_tokens":2150,"cached_input_tokens":600,'
+                          '"output_tokens":150,"total_tokens":2300},"last_token_usage":{"input_tokens":650,'
+                          '"total_tokens":650}}}}\n')
+        os.utime(fork, (NOW.timestamp(), NOW.timestamp()))
+        idx = self.update()
+        self.assertTrue(all(e[4] for entry in idx["codex"].values() for e in entry["events"]))
+        rows = usage_logs.breakdown(idx, "codex", NOW - timedelta(hours=5), NOW)
+        # gamma 1040 + 520 once (not twice), zeta +650: 1560 / 2210 and 650 / 2210.
+        self.assertEqual([(r["project"], r["share_pct"]) for r in rows], [("gamma", 70.6), ("zeta", 29.4)])
+
+    def test_codex_first_event_without_last_usage_counts_total(self):
+        # Fallback for logs without last_token_usage: baseline 0, the total counts.
+        log = self.codex / "2030/01/01/rollout-old.jsonl"
+        log.parent.mkdir(parents=True)
+        log.write_text('{"timestamp":"2030-01-01T12:00:00.000Z","type":"turn_context","payload":'
+                       '{"cwd":"/home/fake/projects/eps","model":"gpt-9-codex"}}\n'
+                       '{"timestamp":"2030-01-01T12:01:00.000Z","type":"event_msg","payload":{"type":"token_count",'
+                       '"info":{"total_token_usage":{"input_tokens":1000,"cached_input_tokens":400,'
+                       '"output_tokens":100,"total_tokens":1100}}}}\n')
+        os.utime(log, (NOW.timestamp(), NOW.timestamp()))
+        ev = [(e[1], e[3]) for e in self.events(self.update(), "codex")]
+        self.assertEqual(ev, [("eps", 1040.0)])
+
     def test_index_holds_no_text_ids_or_paths(self):
         self.place("claude_session.jsonl", self.claude / "-home-fake-alpha/sess-SECRET-1.jsonl")
         self.place("codex_session.jsonl", self.codex / "2030/01/01/rollout-SECRET.jsonl")
@@ -111,6 +150,28 @@ class ParseTests(LogsHome):
         os.utime(log, (NOW.timestamp(), NOW.timestamp()))
         self.assertEqual(len(self.events(self.update(), "claude")), 2)
 
+    def test_recreated_file_same_inode_is_reparsed(self):
+        log = self.place("claude_session.jsonl", self.claude / "p/s.jsonl")
+        self.assertEqual(len(self.events(self.update(), "claude")), 2)
+        ino = log.stat().st_ino
+        # Rewritten in place (same path and inode, larger): not an append.
+        log.write_bytes((FIX / "claude_subagent.jsonl").read_bytes() + (FIX / "claude_session.jsonl").read_bytes())
+        os.utime(log, (NOW.timestamp(), NOW.timestamp()))
+        self.assertEqual(log.stat().st_ino, ino)
+        self.assertEqual(sorted(e[2] for e in self.events(self.update(), "claude")), ["haiku", "opus", "sonnet"])
+
+    def test_index_entry_without_head_trusted_once(self):
+        # Entries written by v0.3 have no "head": kept as is, then given one.
+        self.place("claude_session.jsonl", self.claude / "p/s.jsonl")
+        first = self.events(self.update(), "claude")
+        f = paths.cache_dir() / "logindex.json"
+        data = json.loads(f.read_text())
+        for entry in data["claude"].values():
+            del entry["head"]
+        f.write_text(json.dumps(data))
+        self.assertEqual(self.events(self.update(), "claude"), first)
+        self.assertTrue(all("head" in e for e in json.loads(f.read_text())["claude"].values()))
+
     def test_symlink_and_old_files_skipped(self):
         real = self.place("claude_session.jsonl", self.base / "elsewhere/s.jsonl")
         (self.claude / "p").mkdir(parents=True)
@@ -136,7 +197,7 @@ class ParseTests(LogsHome):
 
     def test_corrupt_index_starts_over(self):
         paths.ensure_private_dir(paths.cache_dir())
-        (paths.cache_dir() / "logindex.json").write_text('{"version": 1, "claude": {"x": {"events": [1]}}}')
+        (paths.cache_dir() / "logindex.json").write_text(json.dumps({"version": usage_logs.INDEX_VERSION, "claude": {"x": {"events": [1]}}}))
         self.place("claude_session.jsonl", self.claude / "p/s.jsonl")
         self.assertEqual(len(self.events(self.update(), "claude")), 2)
 
@@ -236,7 +297,7 @@ class ParseTests(LogsHome):
         bad = [{**good, "offset": "0"}, {**good, "state": None}, {**good, "events": [["1", "a", "opus", 1, ""]]},
                {**good, "events": [[1, None, "opus", 1, ""]]}, {**good, "size": True}]
         (paths.cache_dir() / "logindex.json").write_text(json.dumps(
-            {"version": 1, "claude": {"good": good, **{f"b{i}": b for i, b in enumerate(bad)}}}))
+            {"version": usage_logs.INDEX_VERSION, "claude": {"good": good, **{f"b{i}": b for i, b in enumerate(bad)}}}))
         self.assertEqual(list(usage_logs.load_index()["claude"]), ["good"])
 
     def test_deeply_nested_line_ignored(self):
@@ -264,7 +325,7 @@ class BreakdownTests(unittest.TestCase):
         self.assertAlmostEqual(sum(r["share_pct"] for r in rows), 100.0)
         self.assertEqual(usage_logs.breakdown(idx, "codex", NOW - timedelta(hours=5), NOW), [])
         text = render.top_text(rows)
-        self.assertEqual(text, "mostly a ~30% · b ~10% · c ~5% · other ~5%")
+        self.assertEqual(text, "of logged use: a 60% · b 20% · c 10% · other 10%")
 
     def test_family_filter(self):
         t0 = int(NOW.timestamp() // 60)
@@ -316,7 +377,7 @@ class CollectBreakdownTests(LogsHome):
         self.assertEqual(snap["version"], core.SCHEMA_VERSION)
         top = snap["providers"][0]["windows"][0]["top"]
         self.assertEqual([(t["project"], t["share_pct"]) for t in top], [("alpha", 62.5), ("beta", 37.5)])
-        self.assertIn("mostly alpha ~25% · beta ~15%", render.pretty(snap, color=False))
+        self.assertIn("of logged use: alpha 62% · beta 38%", render.pretty(snap, color=False))
 
     def test_per_model_and_review_windows(self):
         self.write_config(True)

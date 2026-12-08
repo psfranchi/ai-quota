@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 UUID = "ai-credits@local"
 # Everything install.sh (and the launcher it runs) needs, and nothing more.
 TOOLS = ("bash", "env", "git", "python3", "tar", "mkdir", "rm", "ln", "mv", "date",
-         "basename", "dirname", "find", "sort", "tail", "cut", "rmdir")
+         "basename", "dirname", "find", "sort", "tail", "cut", "rmdir", "readlink", "realpath")
 MISSING = [t for t in TOOLS if shutil.which(t) is None]
 
 
@@ -234,6 +234,51 @@ class InstallSandboxTests(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.bin_link.read_text(), "not ours\n")
         self.assertIn("not a symlink", r.stderr)
+
+    def test_uninstall_removes_only_links_to_us(self):
+        # Pinned links (into $SHARE) and --dev links (into this checkout) are ours.
+        for args in ((), ("--dev",)):
+            r = self.install(*args)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            r = self.uninstall()
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertFalse(os.path.lexists(self.bin_link), args)
+            self.assertFalse(os.path.lexists(self.ext_link), args)
+        # A link to somewhere else (e.g. another tool's ai-credits) is kept.
+        other = Path(self.tmp.name) / "other-tool"
+        other.write_text("#!/bin/sh\n")
+        self.bin_link.symlink_to(other)
+        self.ext_link.parent.mkdir(parents=True, exist_ok=True)
+        self.ext_link.symlink_to(Path(self.tmp.name))
+        r = self.uninstall()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(os.readlink(self.bin_link), str(other))
+        self.assertEqual(os.readlink(self.ext_link), self.tmp.name)
+        self.assertIn("not installed by us", r.stderr)
+
+    def test_uninstall_keeps_dotdot_link(self):
+        # A target with ".." in it is never trusted, even if it lands in our copy.
+        self.assertEqual(self.install().returncode, 0)
+        rev = self.rev()[:12]
+        self.bin_link.unlink()
+        self.bin_link.symlink_to(self.share / rev / ".." / rev / "bin/ai-credits")
+        r = self.uninstall()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(os.path.lexists(self.bin_link))
+        self.assertFalse(os.path.lexists(self.ext_link))
+        self.assertIn("not installed by us", r.stderr)
+
+    def test_uninstall_dev_via_symlinked_checkout(self):
+        # --dev installed from a symlinked path to the checkout is still ours.
+        alias = Path(self.tmp.name) / "alias"
+        alias.symlink_to(self.repo)
+        r = subprocess.run(["bash", str(alias / "install.sh"), "--dev"], cwd=alias, env=self.env,
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        r = self.uninstall()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(os.path.lexists(self.bin_link))
+        self.assertFalse(os.path.lexists(self.ext_link))
 
     def test_uninstall_removes_empty_share_and_enabled_extension(self):
         self.assertEqual(self.install().returncode, 0)

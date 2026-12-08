@@ -9,7 +9,8 @@ description: Install, reinstall or debug the ai-credits CLI and GNOME extension 
    `~/.local/bin/ai-credits` and the extension dir to it; pre-enables it.
    `./install.sh --dev` = live symlinks to the working tree (every edit runs immediately).
 3. Wayland: GNOME only discovers new extensions at login → the user must log out/in once.
-   Later `extension.js` changes also need a re-login. Pinned: Python changes need commit +
+   Later `extension.js` changes also need a re-login (`prefs.js` changes don't: reopen the
+   preferences window). Pinned: Python changes need commit +
    `./install.sh`; `--dev`: they apply immediately.
 4. Verify: `gnome-extensions info ai-credits@local` (State: ACTIVE) and `ai-credits doctor`.
 5. Debug: `journalctl --user -b -o cat /usr/bin/gnome-shell | grep -iE 'ai-credits|JS ERROR'`.

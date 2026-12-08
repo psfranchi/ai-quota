@@ -22,6 +22,7 @@ python3 -m unittest discover -s tests -v
 ```bash
 python3 -m compileall -q src tests
 cp extension/ai-credits@local/extension.js /tmp/aic.mjs && node --check /tmp/aic.mjs
+cp extension/ai-credits@local/prefs.js /tmp/aic-prefs.mjs && node --check /tmp/aic-prefs.mjs
 shellcheck install.sh uninstall.sh
 ```
 
@@ -31,6 +32,7 @@ shellcheck install.sh uninstall.sh
 ./bin/ai-credits --force        # live fetch, pretty output
 ./bin/ai-credits json           # snapshot the extension consumes
 ./bin/ai-credits doctor         # security self-check (hosts, credential perms, written files)
+./bin/ai-credits config get     # settings the preferences window can change
 ```
 
 ## Build / install

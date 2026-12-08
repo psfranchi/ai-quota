@@ -18,12 +18,13 @@ self-owned, auditable replacement for third-party usage widgets.
   - `usage_logs.py` — local "what used my quota" breakdown from Claude Code / Codex session logs (read-only, no network).
   - `render.py` — `status` / `line` / `waybar` / `statusline` formats.
 - `extension/ai-credits@local/` — GNOME Shell 47–50 ESM extension. Runs `ai-credits json`, renders it, sends notifications. **Must never read credentials or do network I/O.**
+  - `prefs.js` — preferences window (Adw/Gtk4). Only runs `ai-credits config get --json` / `config set` (argv, no shell); the CLI owns validation and writes `config.toml`. **Also must never read credentials or do network I/O.**
 - `bin/ai-credits` — launcher that runs from this checkout (no pip install).
 
 ## Commands
 - Tests: `python3 -m unittest discover -s tests -v`
-- Run: `./bin/ai-credits [status|json|line|waybar|statusline|doctor|history|breakdown] [--force]`
-- JS syntax check: `cp extension/ai-credits@local/extension.js /tmp/x.mjs && node --check /tmp/x.mjs`
+- Run: `./bin/ai-credits [status|json|line|waybar|statusline|doctor|history|breakdown|config] [--force]`
+- JS syntax check: `cp extension/ai-credits@local/extension.js /tmp/x.mjs && node --check /tmp/x.mjs` (same for `prefs.js`)
 - Install for user: `./install.sh` (pinned copy of committed HEAD; `--dev` symlinks the working tree; Wayland needs re-login to load the extension)
 - Extension logs: `journalctl --user -b -o cat /usr/bin/gnome-shell | grep -iE 'ai-credits|JS ERROR'`
 

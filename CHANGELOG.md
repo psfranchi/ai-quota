@@ -4,6 +4,43 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.4.0] - 2026-12-08
+
+### Added
+- Preferences window in GNOME's Extensions app (AI Credits → ⚙, new `prefs.js`): panel style,
+  refresh interval, alert thresholds, pace and unused-quota reminders, and which providers and
+  the breakdown are enabled. It only runs the local CLI; it never reads credentials, never
+  touches the network and never writes `config.toml` itself.
+- `ai-credits config get [--json]` / `ai-credits config set SECTION.KEY VALUE` for an allowlist of
+  UI-editable settings. `set` validates the value, edits just that line of `config.toml` (comments,
+  CRLF line endings and everything else kept; a new key goes after the section's last setting),
+  checks the result parses to exactly that change and writes it atomically (mode 600). Credential and session-log paths can't be set this way.
+- `[gnome] panel_style`: `percent` (default), `bars` (tiny 5h and weekly bars per provider) or
+  `compact` (only the worst %). Additive `settings.panel_style` in the snapshot; schema stays 1.
+- The extension watches `config.toml` (change events only) and refreshes within seconds of an edit.
+  Without a new fetch: a cached snapshot is served with the current settings and severities.
+
+### Changed
+- Breakdown wording: "of logged use: ai_credits 62% · notes 25% · other 13%" (shares of the usage
+  logged on this machine) instead of "mostly … ~38%", which credited the whole window to local logs.
+  `ai-credits breakdown` adds a note that web, desktop and other machines aren't included.
+- `ai-credits breakdown` no longer updates the log index itself (outside the fetch lock); the
+  regular fetch does, forced when the index is older than `min_fetch_seconds`. Offline windows that
+  have reset since are skipped.
+- `notify_pcts` takes at most 20 thresholds. "Refresh now" forces a fetch at most once a minute.
+- GNOME extension metadata: `version` 4, `version-name` "0.4.0".
+
+### Fixed
+- Codex: a resumed or forked session file that starts with the earlier session's running total no
+  longer counts that whole session again; its first event counts only that turn. Events copied
+  verbatim from an earlier file are counted once across files (keyed by timestamp and running
+  total). The log index format is now 2, so it is rebuilt once after upgrading.
+- A session log recreated at the same path (and inode) is re-parsed from the start (the index now
+  keeps a short hash of each file's first 4 KiB).
+- No "% unused" reminder from out-of-date (offline) data.
+- `uninstall.sh` removes `~/.local/bin/ai-credits` and the extension link only when they point into
+  an installed copy or this checkout; a link to anything else is left in place with a warning.
+
 ## [0.3.0] - 2026-11-29
 
 ### Added

@@ -24,11 +24,12 @@ from pathlib import Path
 from . import paths
 from .model import parse_iso
 
-INDEX_VERSION = 1
+INDEX_VERSION = 2  # 2: Codex events carry a dedup key; older indexes are re-parsed
 WINDOW_DAYS = 7          # skip files not modified within the longest window
 KEEP_DAYS = 8            # prune events older than this
 PARSE_BUDGET_SECONDS = 5.0
 READ_CAP = 32 * 1024 * 1024   # per file per run; the rest is read next time
+HEAD_BYTES = 4096              # hashed to detect a file recreated at the same path
 CHECK_EVERY = 500             # lines between deadline checks
 SOURCES = ("claude", "codex")
 DEFAULT_LOGS = {"claude": "~/.claude/projects", "codex": "~/.codex/sessions"}
@@ -44,6 +45,12 @@ def _index_file() -> Path:
 
 def _short_hash(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()[:16]
+
+
+def _head(fd: int, size: int) -> str:
+    """Truncated hash of a file's first min(HEAD_BYTES, size) bytes: tells a
+    file recreated at the same path (and inode) from the one indexed."""
+    return hashlib.sha256(os.pread(fd, min(HEAD_BYTES, size), 0)).hexdigest()[:16]
 
 
 def _project(cwd) -> str:
@@ -140,7 +147,15 @@ def _codex_line(raw: bytes, entry: dict) -> None:
            _num(tot, "output_tokens"), _num(tot, "total_tokens")]
     prev = st.get("tot")
     if not (isinstance(prev, list) and len(prev) == 4 and all(isinstance(v, (int, float)) for v in prev)):
-        prev = [0.0, 0.0, 0.0, 0.0]
+        # First event of this file: a resumed / forked rollout may start with
+        # the earlier session's running total, so count only this turn's
+        # last_token_usage and baseline at the rest.
+        last = info.get("last_token_usage")
+        last = last if isinstance(last, dict) else {}
+        prev = [max(0.0, c - _num(last, k)) for c, k in
+                zip(cur, ("input_tokens", "cached_input_tokens", "output_tokens", "total_tokens"))]
+        if not last:
+            prev = [0.0, 0.0, 0.0, 0.0]
     st["tot"] = cur
     # Count only increases of the running total, so a repeated event is never
     # counted twice. A drop means the counter restarted: re-baseline.
@@ -150,7 +165,11 @@ def _codex_line(raw: bytes, entry: dict) -> None:
     d_cached = min(d_cached, d_in)
     units = round((d_in - d_cached) + 0.1 * d_cached + 4 * d_out, 1)
     if units > 0:
-        entry["events"].append([t, st.get("project", "?"), st.get("family", "other"), units, ""])
+        # A fork / resume may copy earlier token_count events verbatim into a
+        # new file: key the event by its timestamp and running total so
+        # breakdown() counts such a copy once across files (like Claude rows).
+        key = _short_hash(f"{r.get('timestamp')}\x00{cur}")
+        entry["events"].append([t, st.get("project", "?"), st.get("family", "other"), units, key])
 
 
 PARSERS = {"claude": _claude_line, "codex": _codex_line}
@@ -175,11 +194,16 @@ def _read_file(path: str, old: dict | None, parse, deadline: float) -> dict | No
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             return None
-        if old and old.get("inode") == st.st_ino and old["offset"] <= st.st_size and old["size"] <= st.st_size:
-            if old["offset"] == st.st_size:
+        same = bool(old) and old.get("inode") == st.st_ino and old["offset"] <= st.st_size \
+            and old["size"] <= st.st_size
+        # Entries from v0.3 have no "head": trusted once, then they get one.
+        if same and "head" in old:
+            same = old["head"] == _head(fd, old["size"])
+        if same:
+            if old["offset"] == st.st_size and "head" in old:
                 return old
             entry = {**old, "events": [list(e) for e in old["events"]], "state": dict(old["state"])}
-        else:  # new, replaced (inode) or truncated (size): parse from the start
+        else:  # new, replaced (inode), truncated (size) or recreated (head): parse from the start
             entry = _new_entry(st.st_ino)
         os.lseek(fd, entry["offset"], os.SEEK_SET)
         buf = bytearray()
@@ -188,6 +212,7 @@ def _read_file(path: str, old: dict | None, parse, deadline: float) -> dict | No
             if not chunk:
                 break
             buf += chunk
+        entry["head"] = _head(fd, st.st_size)
     except OSError:
         return None
     finally:
@@ -244,9 +269,18 @@ def _valid_entry(v) -> bool:
     """A damaged index entry is dropped (and its file re-parsed), never trusted."""
     return (isinstance(v, dict) and all(_int(v.get(k)) for k in ("inode", "size", "offset"))
             and isinstance(v.get("state"), dict) and isinstance(v.get("events"), list)
+            and isinstance(v.get("head", ""), str)
             and all(isinstance(e, list) and len(e) == 5 and _int(e[0]) and isinstance(e[1], str)
                     and isinstance(e[2], str) and isinstance(e[3], (int, float)) and isinstance(e[4], str)
                     for e in v["events"]))
+
+
+def index_age() -> float | None:
+    """Seconds since the index was last saved, or None if there is none."""
+    try:
+        return time.time() - _index_file().stat().st_mtime
+    except OSError:
+        return None
 
 
 def load_index() -> dict:
@@ -299,8 +333,9 @@ def breakdown(index: dict, provider: str, window_start: datetime, window_end: da
     (project None). est_pct = share x the window's used %. `family` limits it
     to one model family (for per-model windows such as Claude "Opus 7d")."""
     lo, hi = int(window_start.timestamp() // 60), int(window_end.timestamp() // 60)
-    # A resumed / forked Claude session replays earlier turns into a new file:
-    # count each message (same id hash) once across all files, at its largest usage.
+    # A resumed / forked session replays earlier turns into a new file: count
+    # each keyed event (Claude message id hash; Codex timestamp + running total)
+    # once across all files, at its largest usage.
     unique: dict[str, list] = {}
     plain = []
     for entry in index.get(provider, {}).values():

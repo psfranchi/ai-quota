@@ -9,7 +9,7 @@ import urllib.parse
 from pathlib import Path
 
 from . import __version__, config, core, creds, history, http, paths, render, usage_logs
-from .model import iso
+from .model import iso, utcnow
 from .providers import PROVIDERS
 
 
@@ -135,12 +135,16 @@ def cmd_breakdown(cfg: dict, args) -> int:
     if not cfg.get("breakdown", {}).get("enabled", True):
         print("The usage breakdown is disabled ([breakdown] enabled = false).")
         return 0
-    snap = core.collect(cfg, force=args.force)
-    try:
-        index = usage_logs.update(cfg.get("breakdown", {}))
-    except Exception as e:  # e.g. an unwritable cache dir; never a traceback
-        print(f"cannot read the session logs: {type(e).__name__}", file=sys.stderr)
+    # core.collect updates the log index under its fetch lock; force a fetch
+    # only when the index is older than the fetch interval.
+    age = usage_logs.index_age()
+    stale_index = age is None or not 0 <= age < cfg["general"]["min_fetch_seconds"]
+    snap = core.collect(cfg, force=args.force or stale_index)
+    if usage_logs.index_age() is None:  # e.g. an unwritable cache dir; never a traceback
+        print("cannot read the session logs", file=sys.stderr)
         return 1
+    index = usage_logs.load_index()
+    now = utcnow()
     shown = False
     for p in snap["providers"]:
         if p["id"] not in usage_logs.SOURCES or not (p["status"] == "ok" or p.get("stale")):
@@ -149,6 +153,8 @@ def cmd_breakdown(cfg: dict, args) -> int:
             bounds = usage_logs.window_bounds(w.get("resets_at"), w.get("window_seconds"))
             applies, family = core.breakdown_family(p["id"], w.get("id", ""))
             if not bounds or not applies or not _window_matches(w, args.window):
+                continue
+            if p.get("stale") and bounds[1] <= now:  # reset since the last good data
                 continue
             shown = True
             rows = usage_logs.breakdown(index, p["id"], *bounds, used_pct=w["used_pct"], top=10, family=family)
@@ -169,6 +175,31 @@ def cmd_breakdown(cfg: dict, args) -> int:
         return 1
     print("Shares are estimates from local Claude Code / Codex session logs (token counts weighted by"
           " model), not exact quota accounting.")
+    print("Estimates from this machine's Claude Code / Codex logs only; web, desktop and other machines"
+          " aren't included.")
+    return 0
+
+
+def cmd_config(args) -> int:
+    """`config get [--json]` / `config set SECTION.KEY VALUE` for the allowlisted settings."""
+    if args.action == "set":
+        try:
+            name, value = config.set_value(args.name, args.value)
+        except (ValueError, OSError) as e:
+            print(f"ai-credits: config set: {e}", file=sys.stderr)
+            return 2
+        print(f"{name} = {config._toml(value)}")
+        return 0
+    try:
+        settings = config.editable(config.load())
+    except Exception as e:
+        print(f"config error in {config.path()}: {e}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps({"settings": settings}, indent=1))
+    else:
+        for name, s in settings.items():
+            print(f"{name} = {config._toml(s['value'])}")
     return 0
 
 
@@ -204,11 +235,20 @@ def main(argv: list[str] | None = None) -> int:
     b = sub.add_parser("breakdown", parents=[common], help="estimated per-project share of each window")
     b.add_argument("--window", choices=("5h", "week"), help="only this window")
     sub.add_parser("init-config", help=f"write default config to {config.path()}")
+    c = sub.add_parser("config", help="get or set the settings the preferences window can change")
+    csub = c.add_subparsers(dest="action", required=True)
+    cg = csub.add_parser("get", help="print the editable settings")
+    cg.add_argument("--json", action="store_true", help="as JSON, with bounds (used by the preferences window)")
+    cs = csub.add_parser("set", help="change one setting in config.toml (comments are kept)")
+    cs.add_argument("name", metavar="SECTION.KEY")
+    cs.add_argument("value", metavar="VALUE", help='a TOML value, e.g. 70, true, [75, 90, 100], "bars"')
     args = ap.parse_args(argv)
 
     if args.cmd == "init-config":
         print(("created " if config.init() else "already exists: ") + str(config.path()))
         return 0
+    if args.cmd == "config":
+        return cmd_config(args)
     try:
         cfg = config.load()
     except Exception as e:

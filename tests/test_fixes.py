@@ -101,6 +101,21 @@ class StaleTests(TempHome):
         self.assertIsNone(p["windows"][0]["pace"])
         self.assertEqual(snap["severity"], "normal")
 
+    def test_stale_window_has_no_unused_reminder(self):
+        now = utcnow()
+        prev = prev_provider("codex", 30, now + timedelta(hours=6), now - timedelta(hours=1))
+        prev["windows"][0].update(id="weekly", label="7d", window_seconds=7 * 86400,
+                                  remind={"unused_pct": 70.0, "hours_left": 7.0})
+        write_cache([prev])
+        snap = self.collect_with({"codex": fake_provider("codex", status="error")}, force=True)
+        p = snap["providers"][0]
+        self.assertTrue(p["stale"])
+        self.assertIsNone(p["windows"][0]["remind"])
+        self.assertNotIn("unused", render.pretty(snap, color=False))
+        # Even a cached stale snapshot that still holds a reminder doesn't show it.
+        p["windows"][0]["remind"] = {"unused_pct": 70.0, "hours_left": 7.0}
+        self.assertNotIn("unused", render.pretty(snap, color=False))
+
     def test_stale_older_than_keep_dropped(self):
         now = utcnow()
         old = now - core.STALE_KEEP - timedelta(hours=1)
@@ -149,6 +164,29 @@ class StaleTests(TempHome):
 
 
 class CacheAndLockTests(TempHome):
+    def test_cached_snapshot_uses_current_settings(self):
+        # A config change (e.g. from the preferences window) shows from the cache,
+        # without a provider fetch inside min_fetch_seconds.
+        calls = []
+
+        def fetch(cfg):
+            calls.append(1)
+            return fake_provider("claude", pct=60.0).fetch(cfg)
+        prov_mock = mock.Mock(fetch=fetch, NAME="Claude")
+        with mock.patch.dict(core.PROVIDERS, {"claude": prov_mock}, clear=True):
+            first = core.collect(config.load(), force=True)
+            self.assertEqual(first["severity"], "normal")
+            config.set_value("general.warn_pct", "50")
+            config.set_value("gnome.panel_style", "bars")
+            snap = core.collect(config.load())
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(snap["from_cache"])
+        self.assertEqual(snap["settings"]["warn_pct"], 50)
+        self.assertEqual(snap["settings"]["panel_style"], "bars")
+        self.assertEqual(snap["severity"], "warning")
+        self.assertEqual(snap["providers"][0]["severity"], "warning")
+        self.assertEqual(snap["providers"][0]["windows"][0]["severity"], "warning")
+
     def test_enabled_change_bypasses_cache(self):
         provs = {"claude": fake_provider("claude"), "codex": fake_provider("codex")}
         with mock.patch.dict(core.PROVIDERS, provs, clear=True):
@@ -805,28 +843,52 @@ class CliTests(TempHome):
         self.assertIn("Local session logs", text)
         self.assertIn("logindex.json", text)
 
+    def run_breakdown(self, argv, snap, index, age=5.0):
+        out = io.StringIO()
+        with mock.patch.object(cli.core, "collect", return_value=snap) as col, \
+                mock.patch.object(cli.usage_logs, "update") as update, \
+                mock.patch.object(cli.usage_logs, "load_index", return_value=index), \
+                mock.patch.object(cli.usage_logs, "index_age", return_value=age), contextlib.redirect_stdout(out):
+            rc = cli.main(argv)
+        update.assert_not_called()  # only core.collect updates the index (under its lock)
+        return rc, col, out.getvalue()
+
     def test_breakdown_command(self):
         reset = iso(utcnow() + timedelta(hours=2))
         snap = snap_of(prov(windows=[{**win(), "used_pct": 50.0, "resets_at": reset, "window_seconds": 18000}]))
         t = int(utcnow().timestamp() // 60) - 5
         index = {"claude": {"k": {"events": [[t, "alpha", "opus", 300.0, ""], [t, "beta", "sonnet", 100.0, ""]]}}}
-        out = io.StringIO()
-        with mock.patch.object(cli.core, "collect", return_value=snap), \
-                mock.patch.object(cli.usage_logs, "update", return_value=index), contextlib.redirect_stdout(out):
-            rc = cli.main(["breakdown", "--window", "5h"])
+        rc, col, out = self.run_breakdown(["breakdown", "--window", "5h"], snap, index)
         self.assertEqual(rc, 0)
-        self.assertRegex(out.getvalue(), r"alpha\s+opus\s+75%\s+~38%")
-        self.assertIn("estimates", out.getvalue())
-        with mock.patch.object(cli.core, "collect", return_value=snap), \
-                mock.patch.object(cli.usage_logs, "update", return_value=index), \
-                contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(cli.main(["breakdown", "--window", "week"]), 1)
+        self.assertFalse(col.call_args.kwargs["force"])
+        self.assertRegex(out, r"alpha\s+opus\s+75%\s+~38%")
+        self.assertIn("estimates", out)
+        self.assertIn("this machine's Claude Code / Codex logs only", out)
+        self.assertEqual(self.run_breakdown(["breakdown", "--window", "week"], snap, index)[0], 1)
+        # An index older than min_fetch_seconds forces the fetch that updates it
+        # (a missing one too: test_breakdown_without_index_after_fetch).
+        self.assertTrue(self.run_breakdown(["breakdown"], snap, index, age=3600.0)[1].call_args.kwargs["force"])
+        # An index that exists but has no events: "no local usage", never a traceback.
+        rc, _, out = self.run_breakdown(["breakdown"], snap, {})
+        self.assertEqual(rc, 0)
+        self.assertIn("no local usage logged", out)
+
+    def test_breakdown_without_index_after_fetch(self):
+        # Still no index after the forced fetch (e.g. an unwritable cache dir).
+        snap = snap_of(prov(windows=[win()]))
         err = io.StringIO()
-        with mock.patch.object(cli.core, "collect", return_value=snap), \
-                mock.patch.object(cli.usage_logs, "update", side_effect=OSError("x")), \
-                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
-            self.assertEqual(cli.main(["breakdown"]), 1)
+        with contextlib.redirect_stderr(err):
+            rc, col, _ = self.run_breakdown(["breakdown"], snap, {}, age=None)
+        self.assertEqual(rc, 1)
+        self.assertTrue(col.call_args.kwargs["force"])
         self.assertIn("cannot read the session logs", err.getvalue())
+
+    def test_breakdown_skips_stale_window_past_reset(self):
+        past = iso(utcnow() - timedelta(minutes=5))
+        snap = snap_of(prov(stale=True, error="net", windows=[{**win(), "resets_at": past}]))
+        rc, _, out = self.run_breakdown(["breakdown"], snap, {})
+        self.assertEqual(rc, 1)
+        self.assertIn("No window data", out)
 
 
 class ConfigTests(TempHome):
@@ -878,6 +940,7 @@ class NewConfigTests(TempHome):
         with mock.patch.dict(core.PROVIDERS, {"codex": mock.Mock(fetch=fetch, NAME="Codex")}, clear=True):
             snap = core.collect(config.load(), force=True)
         self.assertIs(snap["settings"]["remind_unused"], True)
+        self.assertEqual(snap["settings"]["panel_style"], "percent")
         self.assertEqual(snap["providers"][0]["windows"][0]["remind"]["unused_pct"], 70.0)
         self.assertIn("70% unused, resets in", render.pretty(snap, color=False))
 

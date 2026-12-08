@@ -40,6 +40,7 @@ Wayland: log out and back in after an upgrade that changes the extension. See `C
 | `ai-credits statusline` | Claude Code status line |
 | `ai-credits history --hours 48` | trends from local history |
 | `ai-credits breakdown [--window 5h\|week]` | estimated share of each window per project and model |
+| `ai-credits config get` / `config set SECTION.KEY VALUE` | read / change the settings the preferences window offers |
 | `ai-credits --force …` / `ai-credits json --force` | skip the 60 s cache |
 
 Claude Code status line, in `~/.claude/settings.json`:
@@ -54,7 +55,8 @@ Claude Code status line, in `~/.claude/settings.json`:
 - **Host allowlist.** It contacts only `api.anthropic.com` and `chatgpt.com`, over HTTPS with
   verified TLS. **Redirects are refused**, so a token can't be forwarded elsewhere.
 - **Zero third-party dependencies.** Only the Python standard library and GNOME's own libraries.
-- **The extension never sees a token.** The GNOME extension only runs `ai-credits json`.
+- **The extension never sees a token.** The GNOME extension only runs `ai-credits json`; its
+  preferences window only runs `ai-credits config get/set`.
 - **Private local files.** The cache and history (mode 600) hold only percentages, timestamps and
   plan names. No emails or account IDs.
 - **Usage breakdown reads local session logs, read-only.** To show which project used a window,
@@ -78,9 +80,11 @@ to such use at any time; it is your account and your call.
   weekly) unless you have already used 20% or more.
 - **Notifications** when usage crosses 75/90/100% (configurable), when your pace predicts
   you'll run out, and when a critical window resets.
-- **What's using my quota:** "mostly ai_credits ~38% · notes ~12% · other ~4%" under each window,
-  and `ai-credits breakdown` for a fuller table. An estimate: token counts weighted by model
-  (Opus costs more than Haiku), not the provider's exact accounting.
+- **What's using my quota:** "of logged use: ai_credits 62% · notes 25% · other 13%" under each
+  window, and `ai-credits breakdown` for a fuller table. These are shares of the usage logged by
+  Claude Code / Codex *on this machine*; claude.ai, the desktop apps and other machines aren't in
+  those logs. An estimate: token counts weighted by model (Opus costs more than Haiku), not the
+  provider's exact accounting.
 - **Use it or lose it:** a reminder when a weekly window resets within 12 h with at most 50%
   used ("Codex 7d: 70% unused, resets in 6h"). `remind_unused`, `remind_hours`,
   `remind_max_used_pct` in `[general]`.
@@ -94,6 +98,24 @@ to such use at any time; it is your account and your call.
 - **Copy summary** and **Open usage page** in the panel menu.
 
 Config: `~/.config/ai-credits/config.toml` (created by `install.sh`).
+
+## Preferences
+GNOME Extensions app → **AI Credits** → ⚙ opens a preferences window:
+- **Panel:** top-bar style (`percent`: each provider's highest %; `bars`: tiny 5h and weekly bars;
+  `compact`: only the worst %) and refresh interval.
+- **Alerts:** warning / critical %, notification thresholds, pace alerts and the "Tight" %, the
+  unused-quota reminder.
+- **Data:** Claude, Codex and the usage breakdown on or off.
+
+Changes apply within a few seconds. The window does not edit the file itself: it runs
+`ai-credits config set SECTION.KEY VALUE`, which accepts only these settings, validates the value
+and changes just that line of `config.toml` (your comments stay). The same works from a terminal:
+```sh
+ai-credits config get
+ai-credits config set general.warn_pct 70
+ai-credits config set gnome.panel_style bars
+```
+Credential and session-log paths are never editable from the UI; change them in `config.toml`.
 
 ## License
 MIT, see [LICENSE](LICENSE).

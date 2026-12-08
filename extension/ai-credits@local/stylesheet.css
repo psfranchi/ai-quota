@@ -1,4 +1,18 @@
 .aic-label { font-weight: bold; }
+.aic-panel { spacing: 6px; }
+
+/* Panel style "bars": per provider a 5h bar above a weekly bar. */
+.aic-mini-box  { spacing: 8px; }
+.aic-mini-item { spacing: 3px; }
+.aic-mini-name { font-weight: bold; font-size: 0.85em; }
+.aic-mini-col  { spacing: 2px; }
+.aic-mini      { width: 28px; height: 4px; border-radius: 2px; background-color: rgba(255,255,255,0.18); }
+.aic-mini-fill { height: 4px; border-radius: 2px; }
+.aic-mini-empty { background-color: transparent; }
+.aic-mini-fill.aic-normal   { background-color: #57e389; }
+.aic-mini-fill.aic-warning  { background-color: #f6d32d; }
+.aic-mini-fill.aic-critical { background-color: #ed333b; }
+.aic-mini-fill.aic-unknown  { background-color: #9a9996; }
 .aic-normal   { color: #8ff0a4; }
 .aic-warning  { color: #f9c440; }
 .aic-critical { color: #ff7b72; }

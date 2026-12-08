@@ -115,6 +115,29 @@ def _unavailable(enabled: list[str], cfg: dict, now, error: str) -> dict:
     return _snapshot(out, cfg, now)
 
 
+def _settings(cfg: dict) -> dict:
+    return {**{k: cfg["general"][k] for k in
+               ("refresh_seconds", "warn_pct", "crit_pct", "notify_pcts", "pace_alerts", "remind_unused")},
+            "panel_style": cfg.get("gnome", {}).get("panel_style", "percent")}
+
+
+def _from_cache(cached: dict, cfg: dict) -> dict:
+    """A cached snapshot served without fetching, with the settings and the
+    severities (warn_pct / crit_pct) of the current config, so a config change
+    shows without a network fetch."""
+    cached["from_cache"] = True
+    cached["settings"] = _settings(cfg)
+    for p in cached["providers"]:
+        ws = [w for w in p.get("windows") or [] if isinstance(w, dict) and isinstance(w.get("used_pct"), (int, float))]
+        for w in ws:
+            w["severity"] = severity(w["used_pct"], cfg)
+        if p.get("status") == "ok" or p.get("stale"):
+            p["severity"] = severity(max((w["used_pct"] for w in ws), default=None), cfg)
+    worst = cached.get("worst_pct")
+    cached["severity"] = severity(worst if isinstance(worst, (int, float)) else None, cfg)
+    return cached
+
+
 def _snapshot(out: list[dict], cfg: dict, now) -> dict:
     # Only providers we actually have numbers for count towards the worst value;
     # an errored provider must not read as "0% used, all fine".
@@ -127,9 +150,7 @@ def _snapshot(out: list[dict], cfg: dict, now) -> dict:
         "providers": out,
         "worst_pct": worst,
         "severity": severity(worst, cfg),
-        "settings": {k: cfg["general"][k] for k in
-                     ("refresh_seconds", "warn_pct", "crit_pct", "notify_pcts", "pace_alerts",
-                      "remind_unused")},
+        "settings": _settings(cfg),
     }
 
 
@@ -199,13 +220,11 @@ def collect(cfg: dict, force: bool = False) -> dict:
         if not _acquire(fd, wait=False):
             cached = _load_cache()
             if not force and cached and [p["id"] for p in cached["providers"]] == enabled:
-                cached["from_cache"] = True
-                return cached
+                return _from_cache(cached, cfg)
             if not _acquire(fd, wait=True):
                 cached = _load_cache()
                 if cached:
-                    cached["from_cache"] = True
-                    return cached
+                    return _from_cache(cached, cfg)
                 return _unavailable(enabled, cfg, utcnow(), "another ai-credits fetch is still running")
         return _collect_locked(cfg, force, enabled)
     finally:
@@ -222,8 +241,7 @@ def _collect_locked(cfg: dict, force: bool, enabled: list[str]) -> dict:
     cached_ids = [p["id"] for p in (cached or {}).get("providers", [])]
     if (not force and age is not None and 0 <= age < cfg["general"]["min_fetch_seconds"]
             and cached_ids == enabled):
-        cached["from_cache"] = True
-        return cached
+        return _from_cache(cached, cfg)
 
     started = time.monotonic()
     idx_pool = ThreadPoolExecutor(max_workers=1)
@@ -250,13 +268,16 @@ def _collect_locked(cfg: dict, force: bool, enabled: list[str]) -> dict:
             res = old
         for w in res.windows:
             reset = parse_iso(w.resets_at)
+            if stale:
+                # No "% unused" reminder from out-of-date numbers.
+                w.remind = None
             if stale and reset and reset <= now:
                 # This window has reset since we last saw it: the old number is
                 # meaningless now, so don't keep the bar red.
                 w.used_pct, w.pace = 0.0, None
                 continue
             rate = history.recent_rate(rows, res.id, w.id, w.resets_at, w.used_pct)
-            pace.annotate(w, now, rate, g["pace_warn_pct"], remind=remind)
+            pace.annotate(w, now, rate, g["pace_warn_pct"], remind=None if stale else remind)
         d = res.to_dict()
         d["stale"] = stale
         d["severity"] = severity(res.max_pct, cfg) if (res.status == "ok" or stale) else "unknown"

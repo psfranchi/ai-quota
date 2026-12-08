@@ -2,7 +2,8 @@
 //
 // Security model: this extension never opens credential files or talks to the
 // network. It only runs the local `ai-credits json` command and renders the
-// percentages it prints.
+// percentages it prints. It watches config.toml for changes (never reading it)
+// so edits from the preferences window apply within seconds.
 
 import GObject from 'gi://GObject';
 import GLib from 'gi://GLib';
@@ -17,6 +18,11 @@ import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import * as MessageTray from 'resource:///org/gnome/shell/ui/messageTray.js';
 
 const BAR_WIDTH = 140;
+const MINI_BAR_WIDTH = 28;
+const CONFIG_FILE = GLib.build_filenamev([GLib.get_user_config_dir(), 'ai-credits', 'config.toml']);
+const CONFIG_DEBOUNCE_SECONDS = 2;
+// A forced refresh (bypassing the CLI's min_fetch_seconds) at most this often.
+const FORCE_MIN_INTERVAL_MS = 60e3;
 const STATE_FILE = GLib.build_filenamev([GLib.get_user_cache_dir(), 'ai-credits', 'notified.json']);
 const CLI_TIMEOUT_SECONDS = 45;
 // Forget notification state for windows not seen for this long (e.g. no reset time).
@@ -89,14 +95,15 @@ function paceText(p) {
     }
 }
 
-// "mostly ai_credits 38% · notes 12%": estimated share of the window, from the
-// CLI's local log breakdown (the extension reads no logs itself).
+// "of logged use: ai_credits 62% · notes 25%": shares of the usage logged on
+// this machine, from the CLI's local log breakdown (the extension reads no
+// logs itself). Web, desktop and other machines aren't in those logs.
 function topText(top) {
     if (!Array.isArray(top))
         return null;
-    const parts = top.filter(t => isPlainObject(t) && typeof t.est_pct === 'number')
-        .map(t => `${typeof t.project === 'string' ? t.project : 'other'} ${Math.round(t.est_pct)}%`);
-    return parts.length ? `mostly ${parts.join(' · ')}` : null;
+    const parts = top.filter(t => isPlainObject(t) && typeof t.share_pct === 'number')
+        .map(t => `${typeof t.project === 'string' ? t.project : 'other'} ${Math.round(t.share_pct)}%`);
+    return parts.length ? `of logged use: ${parts.join(' · ')}` : null;
 }
 
 const Indicator = GObject.registerClass(
@@ -109,15 +116,23 @@ class Indicator extends PanelMenu.Button {
         this._timer = 0;
         this._killTimer = 0;
         this._proc = null;
+        this._pending = false;
+        this._pendingForce = false;
+        this._lastForce = 0;
         this._interval = 300;
         this._notified = this._loadState();
 
+        const box = new St.BoxLayout({style_class: 'aic-panel'});
         this._label = new St.Label({
             text: 'AI …',
             y_align: Clutter.ActorAlign.CENTER,
             style_class: 'aic-label aic-unknown',
         });
-        this.add_child(this._label);
+        this._bars = new St.BoxLayout({style_class: 'aic-mini-box', y_align: Clutter.ActorAlign.CENTER, visible: false});
+        box.add_child(this._bars);
+        box.add_child(this._label);
+        this.add_child(box);
+        this._watchConfig();
 
         this.menu.connect('open-state-changed', (_m, open) => {
             if (open)
@@ -133,8 +148,17 @@ class Indicator extends PanelMenu.Button {
         // Keep polling even if this attempt fails (CLI missing, spawn error).
         if (!this._timer)
             this._schedule();
-        if (this._busy)
+        if (this._busy) {
+            // e.g. a settings change while a poll runs: run again right after.
+            this._pending = true;
+            this._pendingForce ||= force;
             return;
+        }
+        // Backstop against provider rate limits: a forced fetch at most once a minute.
+        if (force && Date.now() - this._lastForce < FORCE_MIN_INTERVAL_MS)
+            force = false;
+        if (force)
+            this._lastForce = Date.now();
         const cli = findCli();
         if (!cli) {
             this._error = 'ai-credits CLI not found. Run ./install.sh in the project folder.';
@@ -195,7 +219,35 @@ class Indicator extends PanelMenu.Button {
                 this._error = e.message;
             }
             this._render();
+            if (this._pending) {
+                const again = this._pendingForce;
+                this._pending = this._pendingForce = false;
+                this.refresh(again);
+            }
         });
+    }
+
+    // Re-run the CLI when config.toml changes (e.g. from the preferences
+    // window). Only change events are used; the file is never read here. Not
+    // forced: the CLI serves its cache with the new settings applied, and
+    // fetches anyway if the enabled providers changed.
+    _watchConfig() {
+        this._configTimer = 0;
+        try {
+            this._monitor = Gio.File.new_for_path(CONFIG_FILE).monitor_file(Gio.FileMonitorFlags.WATCH_MOVES, null);
+            this._monitor.connect('changed', () => {
+                if (this._configTimer)
+                    GLib.source_remove(this._configTimer);
+                this._configTimer = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, CONFIG_DEBOUNCE_SECONDS, () => {
+                    this._configTimer = 0;
+                    this.refresh(false);
+                    return GLib.SOURCE_REMOVE;
+                });
+            });
+        } catch (e) {
+            this._monitor = null;
+            console.warn(`ai-credits: cannot watch config.toml: ${e.message}`);
+        }
     }
 
     _clearKillTimer() {
@@ -321,23 +373,72 @@ class Indicator extends PanelMenu.Button {
 
     _render() {
         const snap = this._snap;
+        this._bars.destroy_all_children();
+        this._bars.visible = false;
+        this._label.visible = true;
         if (!snap) {
             this._label.text = this._error ? 'AI ⚠' : 'AI …';
             this._label.style_class = 'aic-label aic-unknown';
         } else {
-            const parts = snap.providers.map(p => {
-                if (p.status !== 'ok' && !p.stale)
-                    return `${p.name} ?`;
-                const max = Math.max(0, ...p.windows.map(w => w.used_pct));
-                const warn = p.windows.some(w => ['will_run_out', 'exhausted'].includes(w.pace?.status));
-                const login = p.status === 'expired' ? ' login?' : '';
-                return `${p.name} ${Math.round(max)}%${warn ? '⚠' : ''}${login}`;
-            });
-            this._label.text = (parts.join(' · ') || 'AI –') + (this._error ? ' ⚠' : '');
+            const style = snap.settings?.panel_style;
+            const usable = p => p.status === 'ok' || p.stale;
+            const warnOf = p => p.windows.some(w => ['will_run_out', 'exhausted'].includes(w.pace?.status));
+            let text;
+            if (style === 'compact') {
+                const warn = snap.providers.some(p => usable(p) && warnOf(p));
+                const unknown = snap.providers.some(p => !usable(p)) ? ' ?' : '';
+                const login = snap.providers.some(p => p.status === 'expired') ? ' login?' : '';
+                text = typeof snap.worst_pct === 'number'
+                    ? `AI ${Math.round(snap.worst_pct)}%${warn ? '⚠' : ''}${unknown}${login}` : `AI ?${login}`;
+            } else if (style === 'bars') {
+                this._renderBars(snap.providers.filter(usable));
+                text = snap.providers.filter(p => !usable(p)).map(p => `${p.name} ?`).join(' · ');
+                if (!text && !this._bars.visible)
+                    text = 'AI –';
+            } else {
+                text = snap.providers.map(p => {
+                    if (!usable(p))
+                        return `${p.name} ?`;
+                    const max = Math.max(0, ...p.windows.map(w => w.used_pct));
+                    const login = p.status === 'expired' ? ' login?' : '';
+                    return `${p.name} ${Math.round(max)}%${warnOf(p) ? '⚠' : ''}${login}`;
+                }).join(' · ') || 'AI –';
+            }
+            this._label.text = text + (this._error ? ' ⚠' : '');
+            this._label.visible = this._label.text !== '';
             this._label.style_class = `aic-label aic-${snap.severity}`;
         }
         if (this.menu.isOpen)
             this._rebuildMenu();
+    }
+
+    // Panel style "bars": per provider, a tiny 5h bar above a weekly bar (an
+    // empty slot if that window is missing).
+    _renderBars(providers) {
+        const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+        for (const p of providers) {
+            const wins = ['session', 'weekly'].map(id => p.windows.find(w => w.id === id));
+            if (!wins.some(w => w))
+                continue;
+            const item = new St.BoxLayout({style_class: 'aic-mini-item', y_align: Clutter.ActorAlign.CENTER});
+            item.add_child(new St.Label({text: p.name.slice(0, 2), style_class: `aic-mini-name aic-${p.severity}`,
+                y_align: Clutter.ActorAlign.CENTER}));
+            const col = verticalBox({style_class: 'aic-mini-col', y_align: Clutter.ActorAlign.CENTER});
+            for (const w of wins) {
+                if (!w) {
+                    col.add_child(new St.Widget({style_class: 'aic-mini aic-mini-empty'}));
+                    continue;
+                }
+                const bar = new St.Widget({style_class: 'aic-mini'});
+                const fill = new St.Widget({style_class: `aic-mini-fill aic-${w.severity}`});
+                fill.set_width(Math.round(MINI_BAR_WIDTH * Math.max(0, Math.min(100, w.used_pct)) / 100) * scale);
+                bar.add_child(fill);
+                col.add_child(bar);
+            }
+            item.add_child(col);
+            this._bars.add_child(item);
+        }
+        this._bars.visible = this._bars.get_n_children() > 0;
     }
 
     _rebuildMenu() {
@@ -463,6 +564,12 @@ class Indicator extends PanelMenu.Button {
             GLib.source_remove(this._timer);
             this._timer = 0;
         }
+        if (this._configTimer) {
+            GLib.source_remove(this._configTimer);
+            this._configTimer = 0;
+        }
+        this._monitor?.cancel();
+        this._monitor = null;
         this._clearKillTimer();
         this._proc?.force_exit();
         this._proc = null;

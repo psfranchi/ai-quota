@@ -84,15 +84,16 @@ def remind_text(r: dict | None) -> str:
 
 
 def top_text(top) -> str:
-    """'mostly ai_credits ~38% · notes ~12% · other ~4%' (estimated share of the window)."""
+    """'of logged use: ai_credits 62% · notes 25% · other 13%': shares of the usage
+    logged on this machine (web, desktop and other machines aren't in the logs)."""
     if not top:
         return ""
     parts = []
     for t in top:
         name = clean(t["project"]) if t.get("project") is not None else "other"
-        pct = t.get("est_pct")
-        parts.append(f"{name} ~{pct:.0f}%" if isinstance(pct, (int, float)) else name)
-    return "mostly " + " · ".join(parts)
+        pct = t.get("share_pct")
+        parts.append(f"{name} {pct:.0f}%" if isinstance(pct, (int, float)) else name)
+    return "of logged use: " + " · ".join(parts)
 
 
 def _status_note(p: dict) -> str:
@@ -117,7 +118,8 @@ def pretty(snap: dict, color: bool | None = None) -> str:
             reset = f"resets {local_time(w['resets_at'])} (in {countdown(w['resets_at'])})"
             lines.append(f"  {clean(w['label']):<10} {_c(bar(w['used_pct']), w.get('severity', 'unknown'), col)} {pct}  {reset}")
             trend = "  ".join(clean(x) for x in (w.get("trend_text"), w.get("trend")) if x)
-            extra = "  ".join(x for x in (pace_text(w.get("pace")), remind_text(w.get("remind")),
+            remind = "" if p.get("stale") else remind_text(w.get("remind"))
+            extra = "  ".join(x for x in (pace_text(w.get("pace")), remind,
                                           trend and f"24h {trend}") if x)
             if extra:
                 lines.append(f"  {'':<10} {extra}")
