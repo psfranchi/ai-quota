@@ -38,6 +38,7 @@ class Window:
     resets_at: str | None = None
     window_seconds: int | None = None
     pace: dict | None = None   # filled in by pace.annotate()
+    remind: dict | None = None  # use-it-or-lose-it, filled in by pace.annotate()
 
 
 @dataclass

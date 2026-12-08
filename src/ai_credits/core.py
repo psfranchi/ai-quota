@@ -11,7 +11,7 @@ from concurrent.futures import TimeoutError as FutureTimeout
 from dataclasses import fields
 from datetime import timedelta
 
-from . import history, pace, paths
+from . import history, pace, paths, usage_logs
 from .model import ProviderResult, Window, iso, parse_iso, utcnow
 from .providers import PROVIDERS
 
@@ -128,8 +128,51 @@ def _snapshot(out: list[dict], cfg: dict, now) -> dict:
         "worst_pct": worst,
         "severity": severity(worst, cfg),
         "settings": {k: cfg["general"][k] for k in
-                     ("refresh_seconds", "warn_pct", "crit_pct", "notify_pcts", "pace_alerts")},
+                     ("refresh_seconds", "warn_pct", "crit_pct", "notify_pcts", "pace_alerts",
+                      "remind_unused")},
     }
+
+
+def _usage_index(cfg: dict) -> dict | None:
+    """Update the local log index for the breakdown; None if disabled or broken."""
+    bcfg = cfg.get("breakdown", {})
+    if not bcfg.get("enabled", True):
+        return None
+    try:
+        return usage_logs.update(bcfg)
+    except Exception:  # the breakdown is a nice-to-have; never break the fetch
+        return None
+
+
+def _await_index(fut, started: float) -> dict | None:
+    """The index update ran alongside the API calls; never wait past the fetch deadline."""
+    try:
+        return fut.result(timeout=max(0.0, FETCH_DEADLINE_SECONDS - (time.monotonic() - started)))
+    except FutureTimeout:
+        return None
+
+
+def breakdown_family(pid: str, wid: str) -> tuple[bool, str | None]:
+    """Which usage a window's breakdown covers: (applies, model family or None
+    for all). The main windows get all usage; Claude per-model windows
+    ("weekly_opus") only that family; others (e.g. Codex review_*) none."""
+    if wid in ("session", "weekly"):
+        return True, None
+    fam = wid.removeprefix("weekly_")
+    if pid == "claude" and wid.startswith("weekly_") and fam in usage_logs.CLAUDE_FACTOR and fam != "other":
+        return True, fam
+    return False, None
+
+
+def _window_top(index: dict | None, pid: str, w: Window) -> list[dict] | None:
+    applies, family = breakdown_family(pid, w.id)
+    if index is None or pid not in usage_logs.SOURCES or not applies:
+        return None
+    try:
+        bounds = usage_logs.window_bounds(w.resets_at, w.window_seconds)
+        return usage_logs.breakdown(index, pid, *bounds, used_pct=w.used_pct, family=family) if bounds else None
+    except Exception:
+        return None
 
 
 def _acquire(fd: int, wait: bool) -> bool:
@@ -182,8 +225,19 @@ def _collect_locked(cfg: dict, force: bool, enabled: list[str]) -> dict:
         cached["from_cache"] = True
         return cached
 
-    results = _fetch_all(enabled, cfg)
-    rows = history.record(results, cfg["general"]["history_days"])
+    started = time.monotonic()
+    idx_pool = ThreadPoolExecutor(max_workers=1)
+    try:
+        # The log index updates in parallel with the API calls, so its time
+        # never adds to the fetch deadline.
+        idx_future = idx_pool.submit(_usage_index, cfg)
+        results = _fetch_all(enabled, cfg)
+        index = _await_index(idx_future, started)
+    finally:
+        idx_pool.shutdown(wait=False)
+    g = cfg["general"]
+    rows = history.record(results, g["history_days"])
+    remind = (g["remind_hours"], g["remind_max_used_pct"]) if g["remind_unused"] else None
 
     # Offline resilience: keep showing recent good data if a fetch fails or the
     # login expired (the expired note is kept so the login prompt still shows).
@@ -202,7 +256,7 @@ def _collect_locked(cfg: dict, force: bool, enabled: list[str]) -> dict:
                 w.used_pct, w.pace = 0.0, None
                 continue
             rate = history.recent_rate(rows, res.id, w.id, w.resets_at, w.used_pct)
-            pace.annotate(w, now, rate, cfg["general"]["pace_warn_pct"])
+            pace.annotate(w, now, rate, g["pace_warn_pct"], remind=remind)
         d = res.to_dict()
         d["stale"] = stale
         d["severity"] = severity(res.max_pct, cfg) if (res.status == "ok" or stale) else "unknown"
@@ -210,6 +264,11 @@ def _collect_locked(cfg: dict, force: bool, enabled: list[str]) -> dict:
             wd["severity"] = severity(w.used_pct, cfg)
             wd["trend"] = history.sparkline(rows, res.id, w.id)
             wd["trend_text"] = history.trend_text(rows, res.id, w.id, w.resets_at, w.window_seconds)
+            reset = parse_iso(w.resets_at)
+            top = _window_top(index, res.id, w) if (res.status == "ok" or stale) and not (
+                stale and reset and reset <= now) else None
+            if top:
+                wd["top"] = top
         out.append(d)
 
     snapshot = _snapshot(out, cfg, now)

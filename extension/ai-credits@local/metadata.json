@@ -3,6 +3,6 @@
   "name": "AI Credits",
   "description": "Claude and Codex plan usage in the top bar. Thin UI over the local `ai-credits` CLI; this extension never reads credentials itself.",
   "shell-version": ["47", "48", "49", "50"],
-  "version": 2,
-  "version-name": "0.2.0"
+  "version": 3,
+  "version-name": "0.3.0"
 }

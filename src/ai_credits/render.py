@@ -73,6 +73,28 @@ def pace_text(p: dict | None) -> str:
     return ""
 
 
+def remind_text(r: dict | None) -> str:
+    if not isinstance(r, dict):
+        return ""
+    unused, hours = r.get("unused_pct"), r.get("hours_left")
+    if not isinstance(unused, (int, float)) or not isinstance(hours, (int, float)):
+        return ""
+    left = f"{hours:.0f}h" if hours >= 1 else "<1h"
+    return f"{unused:.0f}% unused, resets in {left}"
+
+
+def top_text(top) -> str:
+    """'mostly ai_credits ~38% · notes ~12% · other ~4%' (estimated share of the window)."""
+    if not top:
+        return ""
+    parts = []
+    for t in top:
+        name = clean(t["project"]) if t.get("project") is not None else "other"
+        pct = t.get("est_pct")
+        parts.append(f"{name} ~{pct:.0f}%" if isinstance(pct, (int, float)) else name)
+    return "mostly " + " · ".join(parts)
+
+
 def _status_note(p: dict) -> str:
     return "login expired" if p.get("status") == "expired" else "offline"
 
@@ -95,9 +117,13 @@ def pretty(snap: dict, color: bool | None = None) -> str:
             reset = f"resets {local_time(w['resets_at'])} (in {countdown(w['resets_at'])})"
             lines.append(f"  {clean(w['label']):<10} {_c(bar(w['used_pct']), w.get('severity', 'unknown'), col)} {pct}  {reset}")
             trend = "  ".join(clean(x) for x in (w.get("trend_text"), w.get("trend")) if x)
-            extra = "  ".join(x for x in (pace_text(w.get("pace")), trend and f"24h {trend}") if x)
+            extra = "  ".join(x for x in (pace_text(w.get("pace")), remind_text(w.get("remind")),
+                                          trend and f"24h {trend}") if x)
             if extra:
                 lines.append(f"  {'':<10} {extra}")
+            top = top_text(w.get("top"))
+            if top:
+                lines.append(f"  {'':<10} {top}")
         ex = p.get("extras") or {}
         if "extra_usage" in ex:
             e = ex["extra_usage"]

@@ -28,6 +28,8 @@ class TempHome(unittest.TestCase):
             "XDG_CONFIG_HOME": str(base / "config"),
             "XDG_CACHE_HOME": str(base / "cache"),
             "XDG_STATE_HOME": str(base / "state"),
+            # Default log paths (~/.claude/projects, ...) must never reach the real logs.
+            "HOME": str(base / "home"),
         })
         self.env.start()
         self.base = base

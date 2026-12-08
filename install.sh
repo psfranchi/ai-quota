@@ -8,8 +8,9 @@
 #   ~/.local/bin/ai-credits                                -> <copy>/bin/ai-credits
 #   ~/.local/share/gnome-shell/extensions/ai-credits@local -> <copy>/extension/ai-credits@local
 #
-# Old pinned copies are pruned: the current revision plus the 2 most recent
-# others are kept. Only <12 hex> directories are removed; backup-* never are.
+# Old pinned copies are pruned: the current revision plus the 2 most recently
+# installed others are kept (by INSTALLED_AT; folder mtime for copies made
+# before v0.3). Only <12 hex> directories are removed; backup-* never are.
 #
 # --dev: link straight to this working tree instead (old behaviour). Any edit
 # here then runs immediately with access to your credentials. Never prunes.
@@ -46,6 +47,7 @@ if [ "$MODE" = pinned ]; then
   mkdir -p -- "$SRC"
   git -C "$ROOT" archive HEAD "${PATHS[@]}" | tar -x -C "$SRC"
   git -C "$ROOT" rev-parse HEAD > "$SRC/REVISION"
+  date +%s.%N > "$SRC/INSTALLED_AT"
   echo "Installing pinned copy of revision $REV to $SRC"
 else
   SRC="$ROOT"
@@ -67,13 +69,27 @@ link() {
   ln -sfn -- "$target" "$path"
 }
 
-# Remove pinned copies other than $REV, keeping the KEEP_OTHER_COPIES newest.
-# Only directories named exactly 12 hex characters are candidates.
+# When a pinned copy was installed, as "<seconds> <nanoseconds>" (integers, so
+# the sort below is locale independent): its INSTALLED_AT, else (copies made
+# before v0.3) the directory mtime.
+installed_at() {
+  local t=""
+  { read -r t < "$1/INSTALLED_AT"; } 2>/dev/null || true
+  if [[ "$t" =~ ^([0-9]+)(\.([0-9]+))?$ ]]; then
+    echo "${BASH_REMATCH[1]} ${BASH_REMATCH[3]:-0}"
+  else
+    echo "$(date -r "$1" +%s) 0"
+  fi
+}
+
+# Remove pinned copies other than $REV, keeping the KEEP_OTHER_COPIES most
+# recently installed. Only directories named exactly 12 hex characters are candidates.
 prune_old_copies() {
   local old name
   old="$(find "$SHARE" -mindepth 1 -maxdepth 1 -type d -regextype posix-extended \
-           -regex '.*/[0-9a-f]{12}' ! -name "$REV" -printf '%T@ %f\n' \
-         | sort -rn | tail -n +$((KEEP_OTHER_COPIES + 1)) | cut -d' ' -f2)"
+           -regex '.*/[0-9a-f]{12}' ! -name "$REV" -printf '%f\n' \
+         | while read -r name; do echo "$(installed_at "$SHARE/$name") $name"; done \
+         | LC_ALL=C sort -k1,1nr -k2,2nr | tail -n +$((KEEP_OTHER_COPIES + 1)) | cut -d' ' -f3)"
   for name in $old; do
     rm -rf -- "${SHARE:?}/$name"
     echo "Removed old copy $SHARE/$name"

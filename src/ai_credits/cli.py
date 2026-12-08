@@ -8,7 +8,8 @@ import sys
 import urllib.parse
 from pathlib import Path
 
-from . import __version__, config, core, creds, history, http, paths, render
+from . import __version__, config, core, creds, history, http, paths, render, usage_logs
+from .model import iso
 from .providers import PROVIDERS
 
 
@@ -84,9 +85,17 @@ def cmd_doctor(cfg: dict) -> int:
         for prob in creds.permission_problems(p):
             ok = False
             print(f"      ⚠ {prob}")
-    print("\nFiles written (mode 600, dirs 700; no tokens, only percentages/timestamps):")
+    bcfg = cfg.get("breakdown", {})
+    print("\nLocal session logs for the usage breakdown (read-only; message text is never stored):")
+    for src in usage_logs.SOURCES:
+        p = Path(bcfg.get(f"{src}_logs") or usage_logs.DEFAULT_LOGS[src]).expanduser()
+        state = "disabled" if not bcfg.get("enabled", True) else ("found" if p.is_dir() else "missing")
+        print(f"  - {PROVIDERS[src].NAME if src in PROVIDERS else src:<7} {p}  [{state}]")
+    print("\nFiles written (mode 600, dirs 700; no tokens: percentages, timestamps, plan names and,"
+          " for the breakdown, project folder names, model families and token-derived units):")
     print(f"  - config   {config.path()}")
     print(f"  - cache    {paths.cache_dir()}")
+    print(f"  - logindex {paths.cache_dir() / 'logindex.json'}")
     print(f"  - history  {paths.state_dir() / 'history.jsonl'}")
     for d in (paths.cache_dir(), paths.state_dir()):
         if d.exists() and (d.stat().st_mode & 0o077):
@@ -109,6 +118,57 @@ def cmd_history(args) -> int:
                 continue
             spark = history.sparkline(rows, pid, wid, args.hours, buckets=max(1, min(60, int(args.hours))))
             print(f"{pid:<7} {wid:<14} now {pts[-1][1]:5.1f}%  peak {max(p[1] for p in pts):5.1f}%  {spark}")
+    return 0
+
+
+def _window_matches(w: dict, which: str | None) -> bool:
+    secs = w.get("window_seconds") or 0
+    if which == "5h":
+        return 0 < secs < 86400
+    if which == "week":
+        return secs >= 86400
+    return True
+
+
+def cmd_breakdown(cfg: dict, args) -> int:
+    """Estimated per-project share of each window, from the local session logs."""
+    if not cfg.get("breakdown", {}).get("enabled", True):
+        print("The usage breakdown is disabled ([breakdown] enabled = false).")
+        return 0
+    snap = core.collect(cfg, force=args.force)
+    try:
+        index = usage_logs.update(cfg.get("breakdown", {}))
+    except Exception as e:  # e.g. an unwritable cache dir; never a traceback
+        print(f"cannot read the session logs: {type(e).__name__}", file=sys.stderr)
+        return 1
+    shown = False
+    for p in snap["providers"]:
+        if p["id"] not in usage_logs.SOURCES or not (p["status"] == "ok" or p.get("stale")):
+            continue
+        for w in p["windows"]:
+            bounds = usage_logs.window_bounds(w.get("resets_at"), w.get("window_seconds"))
+            applies, family = core.breakdown_family(p["id"], w.get("id", ""))
+            if not bounds or not applies or not _window_matches(w, args.window):
+                continue
+            shown = True
+            rows = usage_logs.breakdown(index, p["id"], *bounds, used_pct=w["used_pct"], top=10, family=family)
+            print(f"{render.clean(p['name'])} {render.clean(w['label'])}: {w['used_pct']:.0f}% used"
+                  f" since {render.local_time(iso(bounds[0]), with_day=True)}")
+            if not rows:
+                print("  no local usage logged in this window\n")
+                continue
+            print(f"  {'project':<28} {'model':<14} {'share':>6} {'est. %':>7}")
+            for r in rows:
+                name = render.clean(r["project"]) if r["project"] is not None else "(other)"
+                est = f"~{r['est_pct']:.0f}%" if r["est_pct"] is not None else "?"
+                print(f"  {name[:28]:<28} {render.clean(r['family'] or '')[:14]:<14}"
+                      f" {r['share_pct']:5.0f}% {est:>7}")
+            print()
+    if not shown:
+        print("No window data to break down (see `ai-credits status`).")
+        return 1
+    print("Shares are estimates from local Claude Code / Codex session logs (token counts weighted by"
+          " model), not exact quota accounting.")
     return 0
 
 
@@ -141,6 +201,8 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("doctor", help="security & setup self-check")
     h = sub.add_parser("history", help="usage trends from local history")
     h.add_argument("--hours", type=_positive_hours, default=24)
+    b = sub.add_parser("breakdown", parents=[common], help="estimated per-project share of each window")
+    b.add_argument("--window", choices=("5h", "week"), help="only this window")
     sub.add_parser("init-config", help=f"write default config to {config.path()}")
     args = ap.parse_args(argv)
 
@@ -156,6 +218,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_doctor(cfg)
     if args.cmd == "history":
         return cmd_history(args)
+    if args.cmd == "breakdown":
+        return cmd_breakdown(cfg, args)
     if args.cmd == "statusline" and not sys.stdin.isatty():
         sys.stdin.read()  # Claude Code pipes session JSON; we don't need it
 

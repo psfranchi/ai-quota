@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import sys
 import tomllib
 
@@ -25,6 +26,11 @@ pace_alerts = true
 pace_warn_pct = 85
 # Days of local usage history to keep (used for trends and burn rate).
 history_days = 8
+# Use it or lose it: remind when a weekly window resets within remind_hours
+# (1-72) with at most remind_max_used_pct (0-100) used.
+remind_unused = true
+remind_hours = 12
+remind_max_used_pct = 50
 
 [claude]
 enabled = true
@@ -33,6 +39,14 @@ credentials = "~/.claude/.credentials.json"
 [codex]
 enabled = true
 credentials = "~/.codex/auth.json"
+
+[breakdown]
+# "What's using my quota": estimated per-project shares from the local Claude
+# Code / Codex session logs (read-only). Only folder basenames, model families
+# and token-derived units are kept, never message text. false = never read them.
+enabled = true
+claude_logs = "~/.claude/projects"
+codex_logs = "~/.codex/sessions"
 """
 
 DEFAULTS = tomllib.loads(DEFAULT_TOML)
@@ -50,6 +64,8 @@ INT_BOUNDS = {
     "crit_pct": (0, 1000),
     "history_days": (1, 366),
     "pace_warn_pct": (1, 100),
+    "remind_hours": (1, 72),
+    "remind_max_used_pct": (0, 100),
 }
 
 
@@ -69,13 +85,17 @@ def _valid(section: str, key: str, value):
                 isinstance(v, (int, float)) and not isinstance(v, bool) and 0 < v <= 1000 for v in value):
             raise ValueError(f"[{section}] {key} must be a list of numbers")
         return [float(v) if isinstance(v, float) else int(v) for v in value]
-    if key in ("pace_alerts", "enabled"):
+    if key in ("pace_alerts", "enabled", "remind_unused"):
         if not isinstance(value, bool):
             raise ValueError(f"[{section}] {key} must be true or false")
         return value
     if key == "credentials":
         if not isinstance(value, str) or not value:
             raise ValueError(f"[{section}] {key} must be a path string")
+        return value
+    if key in ("claude_logs", "codex_logs"):
+        if not isinstance(value, str) or not os.path.isabs(os.path.expanduser(value)):
+            raise ValueError(f"[{section}] {key} must be an absolute path (~ allowed)")
         return value
     return value
 

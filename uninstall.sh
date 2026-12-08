@@ -2,14 +2,37 @@
 set -euo pipefail
 UUID="ai-credits@local"
 EXT_LINK="$HOME/.local/share/gnome-shell/extensions/$UUID"
+BIN_LINK="$HOME/.local/bin/ai-credits"
+SHARE="$HOME/.local/share/ai-credits"
 gnome-extensions disable "$UUID" 2>/dev/null || true
-rm -f "$HOME/.local/bin/ai-credits"
-if [ -L "$EXT_LINK" ] || [ ! -e "$EXT_LINK" ]; then
-  rm -f "$EXT_LINK"
-else
-  echo "WARNING: $EXT_LINK is a real directory, not our link; left in place." >&2
+# Only remove our links; a real file or directory there is not ours.
+for link in "$BIN_LINK" "$EXT_LINK"; do
+  if [ -L "$link" ]; then
+    rm -f -- "$link"
+  elif [ -e "$link" ]; then
+    echo "WARNING: $link is not a symlink (not installed by us); left in place." >&2
+  fi
+done
+
+# Remove the pinned copies (directories named exactly 12 hex characters) but
+# never the backup-* folders install.sh made of your own files.
+if [ -d "$SHARE" ] && [ ! -L "$SHARE" ]; then
+  shopt -s nullglob dotglob
+  for d in "$SHARE"/*; do
+    name="${d##*/}"
+    if [[ "$name" =~ ^[0-9a-f]{12}$ ]] && [ -d "$d" ] && [ ! -L "$d" ]; then
+      rm -rf -- "${SHARE:?}/$name"
+    fi
+  done
+  left=("$SHARE"/*)
+  shopt -u nullglob dotglob
+  if [ "${#left[@]}" -eq 0 ]; then
+    rmdir -- "$SHARE"
+  else
+    echo "Kept $SHARE: it still holds files that are not installed copies (e.g. backup-* of your own files):" >&2
+    for d in "${left[@]}"; do echo "  ${d##*/}" >&2; done
+  fi
 fi
-rm -rf -- "${HOME:?}/.local/share/ai-credits"
 
 if command -v gsettings >/dev/null; then
   python3 - "$UUID" <<'PY' || echo "WARNING: could not remove $UUID from enabled-extensions." >&2

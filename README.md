@@ -26,7 +26,7 @@ extension from GNOME's enabled list.
 ```sh
 git pull && ./install.sh                 # new pinned copy; keeps the 2 previous ones
 git checkout v0.1.0 && ./install.sh      # roll back to a tagged release
-ai-credits --version                     # e.g. "ai-credits 0.2.0 (rev 1a2b3c4d5e6f)"
+ai-credits --version                     # e.g. "ai-credits 0.3.0 (rev 1a2b3c4d5e6f)"
 ```
 Wayland: log out and back in after an upgrade that changes the extension. See `CHANGELOG.md`.
 
@@ -39,6 +39,7 @@ Wayland: log out and back in after an upgrade that changes the extension. See `C
 | `ai-credits waybar` | waybar custom-module JSON |
 | `ai-credits statusline` | Claude Code status line |
 | `ai-credits history --hours 48` | trends from local history |
+| `ai-credits breakdown [--window 5h\|week]` | estimated share of each window per project and model |
 | `ai-credits --force …` / `ai-credits json --force` | skip the 60 s cache |
 
 Claude Code status line, in `~/.claude/settings.json`:
@@ -54,8 +55,15 @@ Claude Code status line, in `~/.claude/settings.json`:
   verified TLS. **Redirects are refused**, so a token can't be forwarded elsewhere.
 - **Zero third-party dependencies.** Only the Python standard library and GNOME's own libraries.
 - **The extension never sees a token.** The GNOME extension only runs `ai-credits json`.
-- **Private local files.** The cache and history (mode 600) hold only percentages and timestamps.
-  No emails or account IDs.
+- **Private local files.** The cache and history (mode 600) hold only percentages, timestamps and
+  plan names. No emails or account IDs.
+- **Usage breakdown reads local session logs, read-only.** To show which project used a window,
+  `ai-credits` reads the Claude Code (`~/.claude/projects`) and Codex (`~/.codex/sessions`) session
+  logs, opened read-only and never following symlinks. Those logs contain your conversations;
+  only the minute, the project folder *name* (basename of the working directory), the model
+  family and token counts are kept, in `~/.cache/ai-credits/logindex.json` (mode 600). Never
+  message text, full paths, session, request or account IDs. Turn it off with
+  `[breakdown] enabled = false` in the config; then the logs are never opened.
 
 ## Terms note
 There is no official usage API for subscription plans. To read your own usage this tool calls
@@ -70,12 +78,19 @@ to such use at any time; it is your account and your call.
   weekly) unless you have already used 20% or more.
 - **Notifications** when usage crosses 75/90/100% (configurable), when your pace predicts
   you'll run out, and when a critical window resets.
+- **What's using my quota:** "mostly ai_credits ~38% · notes ~12% · other ~4%" under each window,
+  and `ai-credits breakdown` for a fuller table. An estimate: token counts weighted by model
+  (Opus costs more than Haiku), not the provider's exact accounting.
+- **Use it or lose it:** a reminder when a weekly window resets within 12 h with at most 50%
+  used ("Codex 7d: 70% unused, resets in 6h"). `remind_unused`, `remind_hours`,
+  `remind_max_used_pct` in `[general]`.
 - **24h trend** per window, from local history: "+5% since reset", "+12% in 24h",
   "+3% since 14:05" or "no change" (the terminal also shows a sparkline).
 - **Offline resilience:** shows the last good data, marked stale, for up to 24 h.
 - **Shared cache with a lock:** the extension, the statusline and the terminal never hammer the APIs.
 - **One backend, many frontends:** GNOME, waybar, tmux and the Claude Code statusline.
-- **`doctor` self-audit:** credential file permissions, which hosts are contacted, which files are written.
+- **`doctor` self-audit:** credential file permissions, which hosts are contacted, which logs are read,
+  which files are written.
 - **Copy summary** and **Open usage page** in the panel menu.
 
 Config: `~/.config/ai-credits/config.toml` (created by `install.sh`).

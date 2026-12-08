@@ -37,6 +37,8 @@ class TempHome(unittest.TestCase):
             "XDG_CONFIG_HOME": str(self.base / "config"),
             "XDG_CACHE_HOME": str(self.base / "cache"),
             "XDG_STATE_HOME": str(self.base / "state"),
+            # Default log paths (~/.claude/projects, ...) must never reach the real logs.
+            "HOME": str(self.base / "home"),
         })
         self.env.start()
 
@@ -392,9 +394,65 @@ class PaceEdgeTests(unittest.TestCase):
         self.assertIsNone(pace.analyze(5, self.at(seconds=week - 4 * 3600), week, self.now)["projected_pct"])
         self.assertIsNotNone(pace.analyze(5, self.at(seconds=week - 6 * 3600), week, self.now)["projected_pct"])
 
+    def test_weekly_short_burst_is_not_tight(self):
+        week = 7 * 86400
+        remaining = 0.23 * week  # 77% elapsed, ~38.6 h left
+        p = pace.analyze(7, self.at(seconds=remaining), week, self.now, recent_rate_per_hour=2.3)
+        self.assertEqual(p["status"], "ok")
+        self.assertLess(p["projected_pct"], 30)  # 7 + 2.3 x 5 h + average x the rest
+        self.assertIsNone(p["eta_full"])
+
+    def test_weekly_high_average_still_warns(self):
+        week = 7 * 86400
+        remaining = 0.23 * week
+        self.assertEqual(pace.analyze(70, self.at(seconds=remaining), week, self.now)["status"], "high")
+        p = pace.analyze(80, self.at(seconds=remaining), week, self.now)
+        self.assertEqual(p["status"], "will_run_out")
+        # A sustained hot session reaches 100% inside the recent horizon.
+        p = pace.analyze(60, self.at(seconds=remaining), week, self.now, recent_rate_per_hour=10)
+        self.assertEqual(p["status"], "will_run_out")
+        self.assertEqual(p["eta_full"], iso(self.now + timedelta(hours=4)))
+
+    def test_5h_window_uses_recent_rate_throughout(self):
+        p = pace.analyze(30, self.at(hours=2), 18000, self.now, recent_rate_per_hour=20)
+        self.assertAlmostEqual(p["projected_pct"], 70.0)
+
     def test_custom_warn_pct(self):
         self.assertEqual(pace.analyze(54, self.at(hours=2), 18000, self.now, warn_pct=95)["status"], "ok")
         self.assertEqual(pace.analyze(30, self.at(hours=2), 18000, self.now, warn_pct=50)["status"], "high")
+
+
+class UnusedReminderTests(unittest.TestCase):
+    now = datetime(2030, 1, 1, 12, 0, tzinfo=timezone.utc)
+    week = 7 * 86400
+
+    def win(self, used, hours_left, seconds=week):
+        return Window(id="weekly", label="7d", used_pct=used, window_seconds=seconds,
+                      resets_at=iso(self.now + timedelta(hours=hours_left)))
+
+    def test_fires_for_weekly_window_near_reset(self):
+        w = self.win(30, 6)
+        self.assertEqual(pace.unused_reminder(w, self.now, 12, 50), {"unused_pct": 70.0, "hours_left": 6.0})
+        self.assertEqual(w.remind["unused_pct"], 70.0)
+        self.assertEqual(render.remind_text(w.remind), "70% unused, resets in 6h")
+
+    def test_not_for_5h_heavy_use_or_far_reset(self):
+        for w in (self.win(30, 3, seconds=18000), self.win(60, 6), self.win(30, 20), self.win(30, -1)):
+            self.assertIsNone(pace.unused_reminder(w, self.now, 12, 50))
+            self.assertIsNone(w.remind)
+
+    def test_only_the_main_weekly_window(self):
+        for wid in ("weekly_opus", "weekly_sonnet", "review_weekly"):
+            w = self.win(30, 6)
+            w.id = wid
+            self.assertIsNone(pace.unused_reminder(w, self.now, 12, 50), wid)
+
+    def test_annotate_only_when_enabled(self):
+        w = self.win(30, 6)
+        pace.annotate(w, self.now, None)
+        self.assertIsNone(w.remind)
+        pace.annotate(w, self.now, None, remind=(12, 50))
+        self.assertIsNotNone(w.remind)
 
 
 class PaceConfigTests(TempHome):
@@ -744,6 +802,31 @@ class CliTests(TempHome):
         self.assertNotIn("hunter2", text)
         self.assertNotIn("someuser", text)
         self.assertIn("SSL_CERT_FILE", text)
+        self.assertIn("Local session logs", text)
+        self.assertIn("logindex.json", text)
+
+    def test_breakdown_command(self):
+        reset = iso(utcnow() + timedelta(hours=2))
+        snap = snap_of(prov(windows=[{**win(), "used_pct": 50.0, "resets_at": reset, "window_seconds": 18000}]))
+        t = int(utcnow().timestamp() // 60) - 5
+        index = {"claude": {"k": {"events": [[t, "alpha", "opus", 300.0, ""], [t, "beta", "sonnet", 100.0, ""]]}}}
+        out = io.StringIO()
+        with mock.patch.object(cli.core, "collect", return_value=snap), \
+                mock.patch.object(cli.usage_logs, "update", return_value=index), contextlib.redirect_stdout(out):
+            rc = cli.main(["breakdown", "--window", "5h"])
+        self.assertEqual(rc, 0)
+        self.assertRegex(out.getvalue(), r"alpha\s+opus\s+75%\s+~38%")
+        self.assertIn("estimates", out.getvalue())
+        with mock.patch.object(cli.core, "collect", return_value=snap), \
+                mock.patch.object(cli.usage_logs, "update", return_value=index), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.main(["breakdown", "--window", "week"]), 1)
+        err = io.StringIO()
+        with mock.patch.object(cli.core, "collect", return_value=snap), \
+                mock.patch.object(cli.usage_logs, "update", side_effect=OSError("x")), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            self.assertEqual(cli.main(["breakdown"]), 1)
+        self.assertIn("cannot read the session logs", err.getvalue())
 
 
 class ConfigTests(TempHome):
@@ -764,6 +847,39 @@ class ConfigTests(TempHome):
         self.assertEqual(cfg["claude"]["credentials"], config.DEFAULTS["claude"]["credentials"])
         self.assertIs(cfg["claude"]["enabled"], True)
         self.assertIn("refresh_seconds", err.getvalue())
+
+
+class NewConfigTests(TempHome):
+    def test_defaults(self):
+        cfg = config.load()
+        self.assertIs(cfg["general"]["remind_unused"], True)
+        self.assertEqual(cfg["general"]["remind_hours"], 12)
+        self.assertEqual(cfg["general"]["remind_max_used_pct"], 50)
+        self.assertEqual(cfg["breakdown"], {"enabled": True, "claude_logs": "~/.claude/projects",
+                                            "codex_logs": "~/.codex/sessions"})
+
+    def test_bad_values_fall_back(self):
+        paths.ensure_private_dir(paths.config_dir())
+        config.path().write_text('[general]\nremind_hours = 100\nremind_max_used_pct = -1\nremind_unused = 1\n'
+                                 '[breakdown]\nclaude_logs = "relative/dir"\ncodex_logs = 3\nenabled = "no"\n')
+        with contextlib.redirect_stderr(io.StringIO()):
+            cfg = config.load()
+        self.assertEqual({k: cfg["general"][k] for k in ("remind_hours", "remind_max_used_pct", "remind_unused")},
+                         {"remind_hours": 12, "remind_max_used_pct": 50, "remind_unused": True})
+        self.assertEqual(cfg["breakdown"], config.DEFAULTS["breakdown"])
+
+    def test_remind_in_snapshot(self):
+        reset = iso(utcnow() + timedelta(hours=6))
+
+        def fetch(_cfg):
+            r = ProviderResult(id="codex", name="Codex", fetched_at=iso(utcnow()))
+            r.windows = [Window(id="weekly", label="7d", used_pct=30, resets_at=reset, window_seconds=7 * 86400)]
+            return r
+        with mock.patch.dict(core.PROVIDERS, {"codex": mock.Mock(fetch=fetch, NAME="Codex")}, clear=True):
+            snap = core.collect(config.load(), force=True)
+        self.assertIs(snap["settings"]["remind_unused"], True)
+        self.assertEqual(snap["providers"][0]["windows"][0]["remind"]["unused_pct"], 70.0)
+        self.assertIn("70% unused, resets in", render.pretty(snap, color=False))
 
 
 class ModelTests(unittest.TestCase):

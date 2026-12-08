@@ -4,6 +4,34 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.3.0] - 2026-11-29
+
+### Added
+- "What's using my quota": an estimated per-project breakdown of each window from the local
+  Claude Code / Codex session logs (read-only, no network). The terminal and the GNOME menu show
+  "mostly ai_credits ~38% · notes ~12% · other ~4%" under each window; new `ai-credits breakdown
+  [--window 5h|week]` prints a fuller table. Only the minute, project folder basename, model family
+  and token-derived units are kept, in `~/.cache/ai-credits/logindex.json` (incremental, mode 600).
+  New `[breakdown]` config section (`enabled`, `claude_logs`, `codex_logs`). Additive `top` key per
+  window in the JSON snapshot; schema stays 1.
+- Use-it-or-lose-it reminder: a notification (once per window) and a status note when a weekly
+  window resets within `remind_hours` (default 12) with at most `remind_max_used_pct` (default 50)
+  used. New `[general]` keys `remind_unused`, `remind_hours`, `remind_max_used_pct`; additive
+  `remind` key per window and `settings.remind_unused` in the snapshot.
+- `doctor` lists the session log directories read and the log index written.
+
+### Changed
+- `install.sh` writes `INSTALLED_AT` into each pinned copy and prunes by it (folder mtime for
+  older copies), so reinstalling an older revision counts as the newest.
+- GNOME extension metadata: `version` 3, `version-name` "0.3.0".
+
+### Fixed
+- Pace: a short burst no longer triggers a false "Tight" on weekly windows. The recent burn rate
+  is projected over the next 5 h at most; the window average covers the rest of the window.
+- `uninstall.sh` deleted the whole `~/.local/share/ai-credits`, including the `backup-*` folders
+  `install.sh` made of your own files. It now removes only the pinned copies and says where the
+  backups are; `~/.local/bin/ai-credits` is removed only if it is a symlink.
+
 ## [0.2.0] - 2026-11-28
 
 ### Added

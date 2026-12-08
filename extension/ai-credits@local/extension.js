@@ -89,6 +89,16 @@ function paceText(p) {
     }
 }
 
+// "mostly ai_credits 38% · notes 12%": estimated share of the window, from the
+// CLI's local log breakdown (the extension reads no logs itself).
+function topText(top) {
+    if (!Array.isArray(top))
+        return null;
+    const parts = top.filter(t => isPlainObject(t) && typeof t.est_pct === 'number')
+        .map(t => `${typeof t.project === 'string' ? t.project : 'other'} ${Math.round(t.est_pct)}%`);
+    return parts.length ? `mostly ${parts.join(' · ')}` : null;
+}
+
 const Indicator = GObject.registerClass(
 class Indicator extends PanelMenu.Button {
     _init(ext) {
@@ -276,6 +286,14 @@ class Indicator extends PanelMenu.Button {
                         `before the reset at ${clock(w.resets_at)}.`);
                     st.pace = true;
                 }
+                // Use it or lose it: once per window instance, independent of the alerts above.
+                if (s.remind_unused !== false && w.id === 'weekly' && !st.remind && isPlainObject(w.remind) &&
+                    typeof w.remind.unused_pct === 'number') {
+                    this._notify(`${p.name} ${w.label}: ${Math.round(w.remind.unused_pct)}% unused, ` +
+                        `resets in ${countdown(w.resets_at)} (${clock(w.resets_at)})`,
+                    'Unused quota does not carry over to the next window.');
+                    st.remind = true;
+                }
                 this._notified[key] = st;
 
                 // A window that was critical just reset: good news worth telling.
@@ -432,6 +450,9 @@ class Indicator extends PanelMenu.Button {
             col.add_child(new St.Label({text: pt[0], style_class: pt[1] ? 'aic-alert' : 'aic-sub'}));
         if (w.trend_text)
             col.add_child(new St.Label({text: `24h  ${w.trend_text}`, style_class: 'aic-sub'}));
+        const top = topText(w.top);
+        if (top)
+            col.add_child(new St.Label({text: top, style_class: 'aic-sub'}));
 
         it.add_child(col);
         this.menu.addMenuItem(it);

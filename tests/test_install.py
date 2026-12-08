@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -12,8 +13,22 @@ ROOT = Path(__file__).resolve().parents[1]
 UUID = "ai-credits@local"
 # Everything install.sh (and the launcher it runs) needs, and nothing more.
 TOOLS = ("bash", "env", "git", "python3", "tar", "mkdir", "rm", "ln", "mv", "date",
-         "basename", "dirname", "find", "sort", "tail", "cut")
+         "basename", "dirname", "find", "sort", "tail", "cut", "rmdir")
 MISSING = [t for t in TOOLS if shutil.which(t) is None]
+
+
+def _decimal_comma_locale():
+    try:
+        out = subprocess.run(["locale", "-a"], capture_output=True, text=True, timeout=10).stdout.split()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    for name in ("de_DE.utf8", "en_DK.utf8", "pt_BR.utf8", "da_DK.utf8", "fr_FR.utf8"):
+        if name in out:
+            return name
+    return None
+
+
+DECIMAL_COMMA = _decimal_comma_locale()
 
 
 @unittest.skipIf(MISSING, f"missing tools: {MISSING}")
@@ -45,7 +60,7 @@ class InstallSandboxTests(unittest.TestCase):
         ignore = shutil.ignore_patterns("__pycache__", "*.pyc")
         for d in ("bin", "src", "extension"):
             shutil.copytree(ROOT / d, self.repo / d, ignore=ignore, symlinks=True)
-        for f in ("install.sh", ".gitignore"):
+        for f in ("install.sh", "uninstall.sh", ".gitignore"):
             shutil.copy2(ROOT / f, self.repo / f)
         self.git("init", "-q")
         self.commit("v1")
@@ -73,6 +88,22 @@ class InstallSandboxTests(unittest.TestCase):
         self.assertTrue(self.env["HOME"].startswith(self.tmp.name))
         return subprocess.run(["bash", str(self.repo / "install.sh"), *args], cwd=self.repo,
                               env=self.env, capture_output=True, text=True, timeout=60)
+
+    def uninstall(self):
+        self.assertTrue(self.env["HOME"].startswith(self.tmp.name))
+        return subprocess.run(["bash", str(self.repo / "uninstall.sh")], cwd=self.repo,
+                              env=self.env, capture_output=True, text=True, timeout=60)
+
+    def fake_gsettings(self, enabled):
+        """A gsettings stand-in that logs its calls; never the real desktop."""
+        log = Path(self.tmp.name) / "gsettings.log"
+        shim = self.shims / "gsettings"
+        shim.write_text(f"#!{shutil.which('bash')}\n"
+                        f"echo \"$*\" >> '{log}'\n"
+                        f"[ \"$1\" = get ] && echo \"{enabled}\"\n"
+                        "exit 0\n")
+        shim.chmod(0o755)
+        return log
 
     def copies(self):
         return sorted(p.name for p in self.share.iterdir()) if self.share.exists() else []
@@ -142,6 +173,77 @@ class InstallSandboxTests(unittest.TestCase):
         self.assertEqual(self.bin_link.resolve(), (self.repo / "bin/ai-credits").resolve())
         self.assertEqual(self.ext_link.resolve(), (self.repo / "extension" / UUID).resolve())
         self.assertEqual(self.copies(), before)
+
+    def test_prune_order_follows_installed_at(self):
+        revs = []
+        for i in range(3):
+            if i:
+                (self.repo / "src/marker.txt").write_text(str(i))
+                self.commit(f"v{i + 1}")
+            r = self.install()
+            self.assertEqual(r.returncode, 0, r.stderr)
+            revs.append(self.rev())
+        # Reinstalling the oldest revision makes it the most recently installed,
+        # even though its folder mtime is made the oldest of all.
+        self.git("checkout", "-q", revs[0])
+        self.assertEqual(self.install().returncode, 0)
+        for n, rev in enumerate(revs):
+            t = 1_000_000 + (0 if n == 0 else 10 * n)
+            os.utime(self.share / rev[:12], (t, t))
+        self.assertTrue((self.share / revs[0][:12] / "INSTALLED_AT").exists())
+        self.git("checkout", "-q", "-")
+        (self.repo / "src/marker.txt").write_text("4")
+        self.commit("v4")
+        r = self.install()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        # By mtime revs[1] would survive; by INSTALLED_AT the reinstalled revs[0] does.
+        self.assertEqual(self.copies(), sorted([self.rev()[:12], revs[0][:12], revs[2][:12]]))
+
+    @unittest.skipUnless(DECIMAL_COMMA, "no decimal-comma locale installed")
+    def test_prune_is_locale_independent(self):
+        # Two pre-v0.3 copies (mtime only, a fractional %T@ would sort wrongly
+        # under a decimal-comma locale) and two newer copies with INSTALLED_AT.
+        self.fake_copy("aaaaaaaaaaa1", 48)
+        self.fake_copy("aaaaaaaaaaa2", 47)
+        for name, ts in (("bbbbbbbbbbb1", "%d.000000001"), ("bbbbbbbbbbb2", "%d.5")):
+            self.fake_copy(name, 1)
+            (self.share / name / "INSTALLED_AT").write_text((ts % (time.time() - 60)) + "\n")
+        self.env["LC_ALL"] = DECIMAL_COMMA
+        r = self.install()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.copies(), sorted([self.rev()[:12], "bbbbbbbbbbb1", "bbbbbbbbbbb2"]))
+
+    def test_uninstall_keeps_backups_and_real_files(self):
+        self.bin_link.parent.mkdir(parents=True)
+        self.bin_link.write_text("my own script\n")  # a real file: moved to backup-* by install
+        r = self.install()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        backups = [n for n in self.copies() if n.startswith("backup-")]
+        self.assertEqual(len(backups), 1)
+        r = self.uninstall()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(os.path.lexists(self.bin_link))
+        self.assertFalse(os.path.lexists(self.ext_link))
+        self.assertEqual(self.copies(), backups)
+        self.assertIn("backup-", r.stderr)
+        self.assertEqual((self.share / backups[0]).read_text(), "my own script\n")
+
+        # A real (non-link) ai-credits binary is left alone; no gsettings on PATH, so no call.
+        self.bin_link.write_text("not ours\n")
+        r = self.uninstall()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.bin_link.read_text(), "not ours\n")
+        self.assertIn("not a symlink", r.stderr)
+
+    def test_uninstall_removes_empty_share_and_enabled_extension(self):
+        self.assertEqual(self.install().returncode, 0)
+        log = self.fake_gsettings(f"['other@x', '{UUID}']")
+        r = self.uninstall()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(self.share.exists())
+        calls = log.read_text().splitlines()
+        self.assertEqual(calls, ["get org.gnome.shell enabled-extensions",
+                                 "set org.gnome.shell enabled-extensions ['other@x']"])
 
 
 if __name__ == "__main__":
