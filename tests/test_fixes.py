@@ -886,7 +886,8 @@ class CliTests(TempHome):
         self.assertEqual(rc, 0)
         # The estimates share the logged 15%; the unlogged 35% gets its own row.
         self.assertRegex(out, r"alpha\s+opus\s+75%\s+~11%")
-        self.assertRegex(out, r"unlogged \(web, cloud, other machines\)\s+~35%")
+        self.assertRegex(out, r"not from this computer \(web, cloud or another machine\)\s+~35%")
+        self.assertNotIn("unlogged", out)
         # No local usage at all: the unlogged row still shows.
         rc, _, out = self.run_breakdown(["breakdown"], snap_of(prov(windows=[w])), {})
         self.assertIn("no local usage logged in this window", out)

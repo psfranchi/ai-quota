@@ -149,7 +149,7 @@ class BuildTests(ReportHome):
         self.assertEqual(render.report_text(r, "Claude"), "\n".join([
             "Claude weekly (Dec 27–Jan 3): 64% used (+12 vs prior week)",
             "  busiest: Mon +30% · didn't hit the limit",
-            "  of logged use: alpha 75% · beta 25% — unlogged ~39% (web/cloud/other machine)"]))
+            "  by project: alpha 75% · beta 25% — ~39% not from this computer"]))
 
 
 class LocalWeekdayTests(ReportHome):

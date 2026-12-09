@@ -35,6 +35,9 @@ fedora_for() {
 compat_ignore_for() {
   local common='Could not get a proxy for user [0-9]+: .*org\.freedesktop\.login1'
   case "$1" in
+    # evolution-calendar-factory (evolution-data-server) noise on Fedora 41,
+    # not ours.
+    47) echo "$common|e-data-server-CRITICAL" ;;
     *) echo "$common" ;;
   esac
 }

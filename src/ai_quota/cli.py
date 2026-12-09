@@ -210,11 +210,11 @@ def cmd_breakdown(cfg: dict, args) -> int:
                     est = f"~{r['est_pct']:.0f}%" if r["est_pct"] is not None else "?"
                     print(f"  {name[:28]:<28} {render.clean(r['family'] or '')[:14]:<14}"
                           f" {r['share_pct']:5.0f}% {est:>7}")
-            for key, label, always in (("unlogged_pct", "unlogged (web, cloud, other machines)", True),
-                                       ("unattributed_pct", "unattributed (machine off / not tracking)", False)):
+            for key, label, always in (("unlogged_pct", "not from this computer (web, cloud or another machine)", True),
+                                       ("unattributed_pct", "unknown (computer was off or not tracking)", False)):
                 v = render._pct(cov, key)
                 if v is not None and (always or v > 0):
-                    print(f"  {label:<43} {'~' + format(v, '.0f') + '%':>14}")
+                    print(f"  {label:<54} {'~' + format(v, '.0f') + '%':>7}")
             print()
     if not shown:
         print("No window data to break down (see `ai-quota status`).")
@@ -243,7 +243,7 @@ def cmd_report(cfg: dict, args) -> int:
         print("No weekly report yet: one is written when a weekly window resets"
               " (it needs local history of that window).")
         return 1
-    print("Logged / unlogged shares are estimates from this machine's session logs and usage history.")
+    print("Shares from this computer vs. not from this computer are estimates from local session logs and usage history.")
     return 0
 
 

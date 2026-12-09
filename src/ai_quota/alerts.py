@@ -21,7 +21,7 @@ import time
 
 from . import paths
 from .model import parse_iso
-from .render import clean, countdown, js_round, last_report, local_time
+from .render import clean, countdown, js_round, last_report, local_time, no_reset_text
 
 STATE_MAX_AGE_MS = 8 * 86400e3  # forget state of windows not seen for this long
 OSASCRIPT = "/usr/bin/osascript"
@@ -111,8 +111,10 @@ def check(prev: dict | None, snap: dict, state: dict, now_ms: float, send=None) 
             crossed = max((t for t in thresholds if used >= t), default=0)
             pace = _dict(w.get("pace"))
             if crossed > st["level"]:
+                no_reset = no_reset_text(w)
                 if emit(f"{name} {label}: {js_round(used)}% used",
-                        f"Resets {local_time(resets_at)} (in {countdown(resets_at)})."):
+                        f"{no_reset.capitalize()}." if no_reset
+                        else f"Resets {local_time(resets_at)} (in {countdown(resets_at)})."):
                     st["level"] = crossed
             elif s.get("pace_alerts") is not False and not st.get("pace") and pace.get("status") == "will_run_out":
                 if emit(f"{name} {label}: on pace to run out",

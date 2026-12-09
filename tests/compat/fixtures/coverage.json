@@ -116,6 +116,18 @@
      "severity": "normal",
      "trend": "▁▂▃▄",
      "trend_text": "+6% in 24h"
+    },
+    {
+     "id": "weekly",
+     "label": "wk",
+     "used_pct": 0.0,
+     "resets_at": null,
+     "window_seconds": 604800,
+     "pace": null,
+     "remind": null,
+     "severity": "normal",
+     "trend": "▁▁▁▁",
+     "trend_text": null
     }
    ],
    "extras": {},

@@ -115,28 +115,55 @@ function paceText(p) {
     }
 }
 
+// 'not started' for a window with no reset time and no usage yet, 'reset
+// time unknown' if it has usage; null when the reset time is known (as the
+// CLI's render.no_reset_text).
+function noResetText(w) {
+    if (w.resets_at && !Number.isNaN(Date.parse(w.resets_at)))
+        return null;
+    return typeof w.used_pct === 'number' && w.used_pct > 0 ? 'reset time unknown' : 'not started';
+}
+
+function resetText(w) {
+    return noResetText(w) ?? `resets ${clock(w.resets_at)} · in ${countdown(w.resets_at)}`;
+}
+
+// Largest-remainder rounding: whole numbers that add up to the rounded total
+// (100 for shares of 100). Mirrors render.round_shares.
+function roundShares(values) {
+    const floors = values.map(v => Math.floor(v));
+    let left = Math.round(values.reduce((a, b) => a + b, 0)) - floors.reduce((a, b) => a + b, 0);
+    const order = values.map((v, i) => i).sort((a, b) => (floors[a] - values[a]) - (floors[b] - values[b]) || a - b);
+    for (const i of order) {
+        if (left-- <= 0)
+            break;
+        floors[i] += 1;
+    }
+    return floors;
+}
+
+// [[project, whole % or null]] of the usage logged on this computer, from the
+// CLI's local log breakdown (the extension reads no logs itself); the shares
+// add up to 100. Mirrors render.project_shares.
+function projectShares(top) {
+    const rows = (Array.isArray(top) ? top : []).filter(isPlainObject);
+    const ok = rows.map((t, i) => i).filter(i => Number.isFinite(rows[i].share_pct));
+    const rounded = new Map(roundShares(ok.map(i => rows[i].share_pct)).map((v, k) => [ok[k], v]));
+    return rows.map((t, i) => [typeof t.project === 'string' ? t.project : 'other', rounded.get(i) ?? null]);
+}
+
 // Same threshold as the CLI (render.SHOW_UNLOGGED_PCT).
 const SHOW_UNLOGGED_PCT = 5;
 
-// "of logged use: ai_quota 62% · notes 25%": shares of the usage logged on
-// this machine, from the CLI's local log breakdown (the extension reads no
-// logs itself). Web, desktop and other machines aren't in those logs; the
-// CLI's coverage estimate adds " — unlogged ~35% (web/cloud/other machine)"
-// and "unattributed ~10% (machine was off or not tracking)".
-function topText(top, coverage) {
-    const parts = (Array.isArray(top) ? top : [])
-        .filter(t => isPlainObject(t) && typeof t.share_pct === 'number')
-        .map(t => `${typeof t.project === 'string' ? t.project : 'other'} ${Math.round(t.share_pct)}%`);
-    const out = parts.length ? [`of logged use: ${parts.join(' · ')}`] : [];
-    const rest = [];
+// The part of the window not in this computer's logs (render.coverage_lines).
+function coverageLines(coverage) {
     const cov = isPlainObject(coverage) ? coverage : {};
+    const out = [];
     if (typeof cov.unlogged_pct === 'number' && cov.unlogged_pct >= SHOW_UNLOGGED_PCT)
-        rest.push(`unlogged ~${Math.round(cov.unlogged_pct)}% (web/cloud/other machine)`);
+        out.push(`~${Math.round(cov.unlogged_pct)}% not from this computer (web, cloud or another machine)`);
     if (typeof cov.unattributed_pct === 'number' && cov.unattributed_pct >= SHOW_UNLOGGED_PCT)
-        rest.push(`unattributed ~${Math.round(cov.unattributed_pct)}% (machine was off or not tracking)`);
-    if (rest.length)
-        out.push(rest.join(' · '));
-    return out.length ? out.join(' — ') : null;
+        out.push(`~${Math.round(cov.unattributed_pct)}% unknown (computer was off or not tracking)`);
+    return out;
 }
 
 // The newest weekly report of a provider (p.last_report), if well-formed and
@@ -173,6 +200,11 @@ class Indicator extends PanelMenu.Button {
         this._lastForce = 0;
         this._interval = 300;
         this._notified = this._loadState();
+        // Expanded "Usage breakdown" sections by provider id, kept across
+        // menu rebuilds (every refresh) and reopenings; memory only.
+        this._breakdownOpen = {};
+        this._menuShown = false;
+        this._rebuilding = false;
 
         const box = new St.BoxLayout({style_class: 'aic-panel'});
         this._label = new St.Label({
@@ -186,7 +218,13 @@ class Indicator extends PanelMenu.Button {
         this.add_child(box);
         this._watchConfig();
 
+        // Connected before any submenu exists, so this runs before the menu
+        // closes its submenus on 'menu-closed': those closes are not the user's.
+        this.menu.connect('menu-closed', () => {
+            this._menuShown = false;
+        });
         this.menu.connect('open-state-changed', (_m, open) => {
+            this._menuShown = open;
             if (open)
                 this._rebuildMenu(); // refresh countdowns
         });
@@ -401,8 +439,10 @@ class Indicator extends PanelMenu.Button {
                 st.seen = now;
                 const crossed = thresholds.filter(t => w.used_pct >= t).pop() ?? 0;
                 if (crossed > st.level) {
+                    const noReset = noResetText(w);
                     this._notify(`${p.name} ${w.label}: ${Math.round(w.used_pct)}% used`,
-                        `Resets ${clock(w.resets_at)} (in ${countdown(w.resets_at)}).`);
+                        noReset ? `${noReset[0].toUpperCase()}${noReset.slice(1)}.`
+                            : `Resets ${clock(w.resets_at)} (in ${countdown(w.resets_at)}).`);
                     st.level = crossed;
                 } else if (s.pace_alerts !== false && !st.pace && w.pace?.status === 'will_run_out') {
                     this._notify(`${p.name} ${w.label}: on pace to run out`,
@@ -520,7 +560,13 @@ class Indicator extends PanelMenu.Button {
     }
 
     _rebuildMenu() {
-        this.menu.removeAll();
+        // Destroying the items closes their submenus: not a user action.
+        this._rebuilding = true;
+        try {
+            this.menu.removeAll();
+        } finally {
+            this._rebuilding = false;
+        }
         const snap = this._snap;
 
         if (this._error) {
@@ -550,6 +596,7 @@ class Indicator extends PanelMenu.Button {
             }
             for (const w of p.windows)
                 this._addWindow(w);
+            this._addBreakdown(p);
             const report = snap.settings?.weekly_report !== false ? lastReport(p) : null;
             if (report)
                 this._addText(`Last week ${lastWeekText(report)}`, 'aic-sub');
@@ -582,7 +629,7 @@ class Indicator extends PanelMenu.Button {
                 const txt = snap.providers.map(p => {
                     const report = snap.settings?.weekly_report !== false ? lastReport(p) : null;
                     return `${p.name}: ` +
-                        p.windows.map(w => `${w.label} ${Math.round(w.used_pct)}% (resets ${clock(w.resets_at)})`).join(', ') +
+                        p.windows.map(w => `${w.label} ${Math.round(w.used_pct)}% (${noResetText(w) ?? `resets ${clock(w.resets_at)}`})`).join(', ') +
                         (report ? `; last week ${lastWeekText(report)}` : '');
                 }).join('\n');
                 St.Clipboard.get_default().set_text(St.ClipboardType.CLIPBOARD, txt);
@@ -626,7 +673,7 @@ class Indicator extends PanelMenu.Button {
         row.add_child(bar);
         row.add_child(new St.Label({text: `${Math.round(w.used_pct)}%`, style_class: `aic-pct aic-${w.severity}`, y_align: Clutter.ActorAlign.CENTER}));
         row.add_child(new St.Label({
-            text: `resets ${clock(w.resets_at)} · in ${countdown(w.resets_at)}`,
+            text: resetText(w),
             style_class: 'aic-reset', y_align: Clutter.ActorAlign.CENTER,
         }));
         col.add_child(row);
@@ -636,12 +683,53 @@ class Indicator extends PanelMenu.Button {
             col.add_child(new St.Label({text: pt[0], style_class: pt[1] ? 'aic-alert' : 'aic-sub'}));
         if (w.trend_text)
             col.add_child(new St.Label({text: `24h  ${w.trend_text}`, style_class: 'aic-sub'}));
-        const top = topText(w.top, w.coverage);
-        if (top)
-            col.add_child(new St.Label({text: top, style_class: 'aic-sub'}));
 
         it.add_child(col);
         this.menu.addMenuItem(it);
+    }
+
+    // A collapsed "Usage breakdown" after the provider's windows, only when a
+    // window has project shares or a large enough part not logged here.
+    // Expanded: per window a heading, the project shares (adding up to 100),
+    // then the coverage lines. Its open state is kept per provider id.
+    _addBreakdown(p) {
+        const blocks = p.windows
+            .map(w => ({w, shares: projectShares(w.top), cov: coverageLines(w.coverage)}))
+            .filter(b => b.shares.length || b.cov.length);
+        if (!blocks.length)
+            return;
+        const item = new PopupMenu.PopupSubMenuMenuItem('Usage breakdown');
+        for (const {w, shares, cov} of blocks) {
+            const head = `${w.label} — ${shares.length ? 'by project (this computer)' : 'usage source'}`;
+            item.menu.addMenuItem(this._breakdownLine([new St.Label({text: head, style_class: 'aic-bd-head'})]));
+            for (const [name, pct] of shares) {
+                const cells = [new St.Label({text: name, style_class: 'aic-bd-name', x_expand: true})];
+                if (pct !== null)
+                    cells.push(new St.Label({text: `${pct}%`, style_class: 'aic-bd-pct'}));
+                item.menu.addMenuItem(this._breakdownLine(cells));
+            }
+            for (const text of cov)
+                item.menu.addMenuItem(this._breakdownLine([new St.Label({text, style_class: 'aic-bd-note'})]));
+        }
+        this.menu.addMenuItem(item);
+        const id = String(p.id);
+        item.menu.connect('open-state-changed', (_m, open) => {
+            if (this._menuShown && !this._rebuilding)
+                this._breakdownOpen[id] = open;
+        });
+        if (this._breakdownOpen[id])
+            item.menu.open(false);
+    }
+
+    _breakdownLine(labels) {
+        const it = new PopupMenu.PopupBaseMenuItem({reactive: false});
+        const row = new St.BoxLayout({style_class: 'aic-bd-row', x_expand: true});
+        for (const l of labels) {
+            l.clutter_text.line_wrap = true;
+            row.add_child(l);
+        }
+        it.add_child(row);
+        return it;
     }
 
     destroy() {

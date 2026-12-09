@@ -120,29 +120,76 @@ def _pct(coverage, key) -> float | None:
     return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
 
 
-def unlogged_text(coverage) -> str:
-    """'unlogged ~35% (web/cloud/other machine) · unattributed ~10% (machine was
-    off or not tracking)', each part from SHOW_UNLOGGED_PCT % of the window."""
-    parts = []
+def no_reset_text(w: dict) -> str | None:
+    """'not started' for a window with no reset time and no usage yet, 'reset
+    time unknown' if it has usage; None when the reset time is known."""
+    if parse_iso(w.get("resets_at")):
+        return None
+    used = w.get("used_pct")
+    return "reset time unknown" if isinstance(used, (int, float)) and used > 0 else "not started"
+
+
+def round_shares(values: list[float]) -> list[int]:
+    """Largest-remainder rounding: whole numbers that add up to the rounded
+    total (100 for shares of 100), so '62% + 38%' never shows as 101%."""
+    floors = [math.floor(v) for v in values]
+    left = js_round(sum(values)) - sum(floors)
+    order = sorted(range(len(values)), key=lambda i: floors[i] - values[i])  # largest remainder first, stable
+    for i in order[:max(0, left)]:
+        floors[i] += 1
+    return floors
+
+
+def project_shares(top) -> list[tuple[str, int | None]]:
+    """[(project, whole %)] of the usage logged on this computer; the shares
+    add up to 100. The rest of the top-3 rows is 'other'."""
+    rows = [t for t in top or [] if isinstance(t, dict)]
+    names = [clean(t["project"]) if t.get("project") is not None else "other" for t in rows]
+    pcts = [t.get("share_pct") for t in rows]
+    ok = [i for i, v in enumerate(pcts) if isinstance(v, (int, float)) and not isinstance(v, bool)
+          and math.isfinite(v)]
+    rounded = dict(zip(ok, round_shares([pcts[i] for i in ok])))
+    return [(name, rounded.get(i)) for i, name in enumerate(names)]
+
+
+def coverage_lines(coverage, short: bool = False) -> list[str]:
+    """The part of the window not in this computer's logs, each from
+    SHOW_UNLOGGED_PCT %: '~41% not from this computer (web, cloud or another
+    machine)', '~10% unknown (computer was off or not tracking)'. `short`
+    drops the explanations."""
+    out = []
     u, x = _pct(coverage, "unlogged_pct"), _pct(coverage, "unattributed_pct")
     if u is not None and u >= SHOW_UNLOGGED_PCT:
-        parts.append(f"unlogged ~{u:.0f}% (web/cloud/other machine)")
+        out.append(f"~{js_round(u)}% not from this computer" + ("" if short else " (web, cloud or another machine)"))
     if x is not None and x >= SHOW_UNLOGGED_PCT:
-        parts.append(f"unattributed ~{x:.0f}% (machine was off or not tracking)")
-    return " · ".join(parts)
+        out.append(f"~{js_round(x)}% unknown" + ("" if short else " (computer was off or not tracking)"))
+    return out
+
+
+def has_breakdown(w: dict) -> bool:
+    return bool(project_shares(w.get("top")) or coverage_lines(w.get("coverage")))
+
+
+def breakdown_heading(w: dict) -> str:
+    """'7d — by project (this computer)', or '7d — usage source' if the window
+    has only coverage lines."""
+    label = clean(w.get("label", ""))
+    return f"{label} — {'by project (this computer)' if project_shares(w.get('top')) else 'usage source'}"
+
+
+def _share_rows(shares: list[tuple[str, int | None]]) -> list[str]:
+    """'alpha  62%' lines, names padded to one column."""
+    width = max((len(n) for n, _ in shares), default=0)
+    return [f"{n:<{width}}  {p:3d}%" if p is not None else n for n, p in shares]
 
 
 def top_text(top, coverage=None) -> str:
-    """'of logged use: ai_quota 62% · notes 25% · other 13%': shares of the usage
-    logged on this machine (web, desktop and other machines aren't in the logs),
-    then ' — unlogged ~35% (web/cloud/other machine)' when that part is large."""
-    parts = []
-    for t in top or []:
-        name = clean(t["project"]) if t.get("project") is not None else "other"
-        pct = t.get("share_pct")
-        parts.append(f"{name} {pct:.0f}%" if isinstance(pct, (int, float)) else name)
-    logged = "of logged use: " + " · ".join(parts) if parts else ""
-    return " — ".join(x for x in (logged, unlogged_text(coverage)) if x)
+    """One line: 'by project: ai_quota 62% · notes 25% · other 13% — ~35% not
+    from this computer · ~10% unknown' (shares of the usage logged on this
+    computer, then the short coverage wording)."""
+    parts = [f"{n} {p}%" if p is not None else n for n, p in project_shares(top)]
+    logged = "by project: " + " · ".join(parts) if parts else ""
+    return " — ".join(x for x in (logged, " · ".join(coverage_lines(coverage, short=True))) if x)
 
 
 def _date_range(start, end) -> str:
@@ -194,7 +241,7 @@ def pretty(snap: dict, color: bool | None = None) -> str:
                 lines.append(f"  → {clean(p['hint'])}")
         for w in p["windows"]:
             pct = f"{w['used_pct']:5.1f}%"
-            reset = f"resets {local_time(w['resets_at'])} (in {countdown(w['resets_at'])})"
+            reset = no_reset_text(w) or f"resets {local_time(w['resets_at'])} (in {countdown(w['resets_at'])})"
             lines.append(f"  {clean(w['label']):<10} {_c(bar(w['used_pct']), w.get('severity', 'unknown'), col)} {pct}  {reset}")
             trend = "  ".join(clean(x) for x in (w.get("trend_text"), w.get("trend")) if x)
             remind = "" if p.get("stale") else remind_text(w.get("remind"))
@@ -202,9 +249,13 @@ def pretty(snap: dict, color: bool | None = None) -> str:
                                           trend and f"24h {trend}") if x)
             if extra:
                 lines.append(f"  {'':<10} {extra}")
-            top = top_text(w.get("top"), w.get("coverage"))
-            if top:
-                lines.append(f"  {'':<10} {top}")
+            shares = project_shares(w.get("top"))
+            if shares:
+                lines.append(f"  {'':<10} by project (this computer):")
+                lines.extend(f"  {'':<10}   {row}" for row in _share_rows(shares))
+            elif coverage_lines(w.get("coverage")):
+                lines.append(f"  {'':<10} usage source:")
+            lines.extend(f"  {'':<10} {text}" for text in coverage_lines(w.get("coverage")))
         ex = p.get("extras") or {}
         if "extra_usage" in ex:
             e = ex["extra_usage"]
@@ -262,8 +313,9 @@ def statusline(snap: dict) -> str:
             out.append(_c(f"{name} {'login?' if p['status'] == 'expired' else '?'}", "unknown", True))
             continue
         ws = [f"{clean(w['label'])} {w['used_pct']:.0f}%" for w in p["windows"][:2]]
-        s = p["windows"][0]["resets_at"] if p["windows"] else None
-        txt = f"{name} {' '.join(ws)}" + (f" ↻{countdown(s)}" if s else "")
+        first = p["windows"][0] if p["windows"] else None
+        reset = (no_reset_text(first) or f"↻{countdown(first['resets_at'])}") if first else ""
+        txt = f"{name} {' '.join(ws)}" + (f" {reset}" if reset else "")
         if p["status"] == "expired":
             txt += " login?"
         out.append(_c(txt, p["severity"], True))
@@ -280,7 +332,7 @@ USAGE_PAGES = {
     "claude": ("Claude", "https://claude.ai/settings/usage"),
     "codex": ("Codex", "https://chatgpt.com/codex/settings/usage"),
 }
-_LEADING_DASHES = re.compile(r"^-+")
+_LEADING_DASHES = re.compile(r"^(\s*)(-+)")
 # Characters a fixed action argument (path, URL, option) may contain; anything
 # else and the action is left out rather than escaped.
 _SB_VALUE = re.compile(r"[A-Za-z0-9/._+@%,:~ -]+")
@@ -289,9 +341,10 @@ _SB_VALUE = re.compile(r"[A-Za-z0-9/._+@%,:~ -]+")
 def _sb(text) -> str:
     """Untrusted text for one SwiftBar line: no control characters (so no
     newline can start a new line), no "|" (which starts the `| param=` part)
-    and no leading "-" (which would make it a separator or submenu line)."""
+    and no leading "-", even after indentation (which would make it a
+    separator or submenu line)."""
     s = clean(text).replace("|", "│")
-    return _LEADING_DASHES.sub(lambda m: "‐" * len(m.group()), s)
+    return _LEADING_DASHES.sub(lambda m: m.group(1) + "‐" * len(m.group(2)), s)
 
 
 def _sb_value(v: str) -> str | None:
@@ -375,7 +428,8 @@ def summary(snap: dict) -> str:
     now_ms = utcnow().timestamp() * 1000
     for p in snap["providers"]:
         report = last_report(p, now_ms) if (snap.get("settings") or {}).get("weekly_report") is not False else None
-        ws = ", ".join(f"{clean(w['label'])} {js_round(w['used_pct'])}% (resets {local_time(w.get('resets_at'))})"
+        ws = ", ".join(f"{clean(w['label'])} {js_round(w['used_pct'])}%"
+                       f" ({no_reset_text(w) or 'resets ' + local_time(w.get('resets_at'))})"
                        for w in p["windows"])
         last = f"; last week {js_round(report['final_pct'])}%" if report else ""
         lines.append(f"{clean(p['name'])}: {ws}{last}")
@@ -386,6 +440,19 @@ def swiftbar_failed(reason: str) -> str:
     """A minimal valid plugin output for when the real one can't be built."""
     return "\n".join([_sb_line("AI ⚠"), "---", _sb_line(f"ai-quota: {reason}"),
                       _sb_line("Run `ai-quota doctor` in a terminal")])
+
+
+def _sb_breakdown(p: dict, mono: dict) -> list[str]:
+    """The provider's 'Usage breakdown' submenu (nothing if no window has one):
+    per window a heading, the project shares, then the coverage lines."""
+    out = []
+    for w in p["windows"]:
+        if not has_breakdown(w):
+            continue
+        out.append(_sb_line(breakdown_heading(w), depth=1))
+        out.extend(_sb_line(f"   {row}", depth=1, **mono) for row in _share_rows(project_shares(w.get("top"))))
+        out.extend(_sb_line(f"   {text}", depth=1, size=12) for text in coverage_lines(w.get("coverage")))
+    return [_sb_line("Usage breakdown", size=12)] + out if out else []
 
 
 def swiftbar(snap: dict, cli_argv: list[str], config_file: str) -> str:
@@ -408,8 +475,8 @@ def swiftbar(snap: dict, cli_argv: list[str], config_file: str) -> str:
                 out.append(_sb_line(p["hint"], size=12))
         for w in p["windows"]:
             pct = w["used_pct"]
-            out.append(_sb_line(f"{clean(w['label']):<8} {bar(pct, 12)} {js_round(pct):3d}%  resets"
-                                f" {local_time(w.get('resets_at'))} · in {countdown(w.get('resets_at'))}",
+            reset = no_reset_text(w) or f"resets {local_time(w.get('resets_at'))} · in {countdown(w.get('resets_at'))}"
+            out.append(_sb_line(f"{clean(w['label']):<8} {bar(pct, 12)} {js_round(pct):3d}%  {reset}",
                                 color=SWIFTBAR_COLORS.get(w.get("severity")), **mono))
             extra = [pace_text(w.get("pace"))]
             if not p.get("stale"):
@@ -418,9 +485,7 @@ def swiftbar(snap: dict, cli_argv: list[str], config_file: str) -> str:
                 extra.append(f"24h {w['trend_text']}")
             for text in (x for x in extra if x):
                 out.append(_sb_line(f"   {text}", size=12))
-            top = top_text(w.get("top"), w.get("coverage"))
-            if top:
-                out.append(_sb_line(f"   {top}", size=12))
+        out.extend(_sb_breakdown(p, mono))
         report = last_report(p, now_ms) if (snap.get("settings") or {}).get("weekly_report") is not False else None
         if report:
             peak = report.get("peak_day")

@@ -145,8 +145,17 @@ to such use at any time; it is your account and your call.
   weekly) unless you have already used 20% or more.
 - **Notifications** when usage crosses 75/90/100% (configurable), when your pace predicts
   you'll run out, and when a critical window resets.
-- **What's using my quota:** "of logged use: ai_quota 62% · notes 25% · other 13%" under each
-  window, and `ai-quota breakdown` for a fuller table. These are shares of the usage logged by
+- **What's using my quota:** a collapsed "Usage breakdown" item per provider in the menu (a
+  submenu in SwiftBar, an indented block in `ai-quota status`). Expanded, per window:
+  ```
+  7d — by project (this computer)
+    ai_quota  62%
+    notes     25%
+    other     13%
+  ~35% not from this computer (web, cloud or another machine)
+  ~10% unknown (computer was off or not tracking)
+  ```
+  The project shares add up to 100%. `ai-quota breakdown` prints a fuller table. These are shares of the usage logged by
   Claude Code / Codex *on this machine*; claude.ai, the desktop apps and other machines aren't in
   those logs. An estimate: token counts weighted by model (Opus costs more than Haiku), not the
   provider's exact accounting.
@@ -159,16 +168,16 @@ to such use at any time; it is your account and your call.
   - *unattributed*: local activity, but the readings are further apart, so it can't tell which part
     was local (e.g. the machine was off or ai-quota wasn't running).
 
-  From 5% of the window the menu says so: "of logged use: ai_quota 62% · notes 38% — unlogged
-  ~35% (web/cloud/other machine) · unattributed ~10% (machine was off or not tracking)".
-  `ai-quota breakdown` adds "unlogged" and "unattributed" rows, and its per-project estimates
+  From 5% of the window the breakdown says so: unlogged shows as "~35% not from this computer
+  (web, cloud or another machine)", unattributed as "~10% unknown (computer was off or not
+  tracking)". `ai-quota breakdown` adds "unlogged" and "unattributed" rows, and its per-project estimates
   share only the logged part. The more often ai-quota runs, the less is unattributed.
 - **Weekly report:** when a weekly window resets, a notification ("Claude last week: 64% used,
   busiest Thu") and a "Last week 64% · busiest Thu" line in the menu. `ai-quota report` prints it:
   ```
   Claude weekly (Dec 1–8): 64% used (+12 vs prior week)
     busiest: Thu +22% · didn't hit the limit
-    of logged use: ai_quota 70% · notes 20% · other 10% — unlogged ~8% (web/cloud/other machine)
+    by project: ai_quota 70% · notes 20% · other 10% — ~8% not from this computer
   ```
   Built from local history, so the first one appears once history covers an ended weekly window
   with at least two readings. A missed reset is caught up at the next fetch (the latest ended week only).

@@ -209,9 +209,13 @@ class SwiftBarTests(unittest.TestCase):
             self.assertNotIn("\n", line)
             self.assertIsNone(re.search(r"[\x00-\x1f\x7f-\x9f]", line), line)
             if line != "---":
-                # Only our own submenu entries (fixed labels) may start with a dash.
-                if text.startswith("-"):
-                    self.assertIn(text, ("--Claude", "--Codex"), line)
+                # Only our own submenu entries start with a dash: one level
+                # ("--"), and the text after it never starts with one.
+                # Any other text never starts with a dash, even after whitespace.
+                if text.startswith("--"):
+                    self.assertFalse(text[2:].lstrip().startswith("-"), line)
+                else:
+                    self.assertFalse(text.lstrip().startswith("-"), line)
                 # Every line we write keeps :shortcodes: literal.
                 self.assertIn("emojize=false symbolize=false", params, line)
             for kv in re.findall(r'(\w+)=("[^"]*"|\S+)', params):
@@ -224,7 +228,8 @@ class SwiftBarTests(unittest.TestCase):
         evil = "x | bash=/bin/rm param1=-rf\n---\n--sub \x1b[31m"
         w = {"id": "session", "label": evil, "used_pct": 50.0, "resets_at": iso(utcnow() + timedelta(hours=1)),
              "severity": "normal", "pace": None, "trend_text": evil,
-             "top": [{"project": evil, "share_pct": 60.0}, {"project": "---", "share_pct": 40.0}]}
+             "top": [{"project": evil, "share_pct": 60.0}, {"project": "---", "share_pct": 40.0},
+                     {"project": " --x", "share_pct": 30.0}, {"project": "\u3000---", "share_pct": 20.0}]}
         snap = {"generated_at": iso(utcnow()), "severity": "normal", "settings": {"panel_style": "percent"},
                 "worst_pct": 50.0,
                 "providers": [{"id": "claude", "name": "--" + evil, "plan": evil, "status": "ok", "stale": False,
@@ -235,6 +240,8 @@ class SwiftBarTests(unittest.TestCase):
         self.assert_safe(lines)
         self.assertFalse(any("/bin/rm" in ln.partition(" | ")[2] for ln in lines))
         self.assertIn("x │ bash=/bin/rm", "\n".join(lines))  # shown as text, inert
+        # A "---" project, in the submenu: shown with harmless hyphens.
+        self.assertTrue(any(re.fullmatch(r"--   ‐‐‐ +40%", ln.partition(" | ")[0]) for ln in lines), lines)
         self.assertEqual(lines.count("---"), 3)  # after the title and after each provider
 
     def test_all_compat_fixtures_and_panel_styles(self):

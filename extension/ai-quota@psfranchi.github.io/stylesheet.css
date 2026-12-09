@@ -33,3 +33,10 @@
 .aic-fill.aic-normal   { background-color: #57e389; }
 .aic-fill.aic-warning  { background-color: #f6d32d; }
 .aic-fill.aic-critical { background-color: #ed333b; }
+
+/* "Usage breakdown" submenu (per provider). */
+.aic-bd-row   { spacing: 12px; min-width: 300px; }
+.aic-bd-head  { font-weight: bold; font-size: 0.9em; }
+.aic-bd-name  { color: #c0bfbc; font-size: 0.9em; padding-left: 12px; }
+.aic-bd-pct   { color: #c0bfbc; font-size: 0.9em; min-width: 40px; text-align: right; font-feature-settings: "tnum"; }
+.aic-bd-note  { color: #9a9996; font-size: 0.9em; padding-left: 12px; }

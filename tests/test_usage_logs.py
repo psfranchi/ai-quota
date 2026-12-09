@@ -349,7 +349,7 @@ class BreakdownTests(unittest.TestCase):
         self.assertAlmostEqual(sum(r["share_pct"] for r in rows), 100.0)
         self.assertEqual(usage_logs.breakdown(idx, "codex", NOW - timedelta(hours=5), NOW), [])
         text = render.top_text(rows)
-        self.assertEqual(text, "of logged use: a 60% · b 20% · c 10% · other 10%")
+        self.assertEqual(text, "by project: a 60% · b 20% · c 10% · other 10%")
 
     def test_family_filter(self):
         t0 = int(NOW.timestamp() // 60)
@@ -490,11 +490,13 @@ class CoverageTests(unittest.TestCase):
 
     def test_render_unlogged_text(self):
         top = [{"project": "a", "share_pct": 100.0}]
-        self.assertEqual(render.top_text(top, cov(60.0, 35.0)),
-                         "of logged use: a 100% — unlogged ~35% (web/cloud/other machine)")
-        self.assertEqual(render.top_text(top, cov(60.0, 4.9)), "of logged use: a 100%")
+        self.assertEqual(render.top_text(top, cov(60.0, 35.0)), "by project: a 100% — ~35% not from this computer")
+        self.assertEqual(render.top_text(top, cov(60.0, 4.9)), "by project: a 100%")
         self.assertEqual(render.top_text(None, cov(0.0, 40.0, 10.0)),
-                         "unlogged ~40% (web/cloud/other machine) · unattributed ~10% (machine was off or not tracking)")
+                         "~40% not from this computer · ~10% unknown")
+        self.assertEqual(render.coverage_lines(cov(0.0, 40.0, 10.0)),
+                         ["~40% not from this computer (web, cloud or another machine)",
+                          "~10% unknown (computer was off or not tracking)"])
         self.assertEqual(render.top_text(None, None), "")
 
 
@@ -532,7 +534,9 @@ class CollectBreakdownTests(LogsHome):
         self.assertEqual(snap["providers"][0]["windows"][0]["coverage"], cov(0.0, 0.0, 40.0))
         # Estimates share only the logged part (none here).
         self.assertEqual([t["est_pct"] for t in top], [0.0, 0.0])
-        self.assertIn("of logged use: alpha 62% · beta 38%", render.pretty(snap, color=False))
+        # 62.5 / 37.5 rounded so they add up to 100 (largest remainder, first on a tie).
+        out = render.pretty(snap, color=False)
+        self.assertIn("by project (this computer):\n               alpha   63%\n               beta    37%", out)
 
     def test_per_model_and_review_windows(self):
         self.write_config(True)

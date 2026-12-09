@@ -180,5 +180,89 @@ class CollectTests(TempHome):
         self.assertNotIn("secret-token-xyz", json.dumps(snap))
 
 
+def _win(label="7d", used=40.0, resets_at="+", top=None, coverage=None):
+    if resets_at == "+":
+        resets_at = iso(datetime.now(timezone.utc) + timedelta(days=2))
+    return {"id": "weekly", "label": label, "used_pct": used, "resets_at": resets_at, "severity": "normal",
+            "pace": None, "top": top, "coverage": coverage}
+
+
+def _snap(*windows):
+    return {"generated_at": iso(datetime.now(timezone.utc)), "severity": "normal", "worst_pct": 40.0,
+            "settings": {"panel_style": "percent"},
+            "providers": [{"id": "claude", "name": "Claude", "status": "ok", "stale": False, "severity": "normal",
+                           "windows": list(windows), "extras": {}}]}
+
+
+class BreakdownRenderTests(unittest.TestCase):
+    TOP = [{"project": "alpha", "share_pct": 33.4}, {"project": "beta", "share_pct": 33.3},
+           {"project": None, "share_pct": 33.3}]
+    COV = {"logged_pct": 20.0, "unlogged_pct": 41.2, "unattributed_pct": 10.0}
+
+    def test_round_shares_adds_up(self):
+        self.assertEqual(render.round_shares([33.4, 33.3, 33.3]), [34, 33, 33])
+        self.assertEqual(render.round_shares([62.5, 37.5]), [63, 37])  # tie: first wins
+        self.assertEqual(render.round_shares([16.6, 16.6, 16.6, 16.6, 16.6, 17.0]), [17, 17, 17, 16, 16, 17])
+        self.assertEqual(render.round_shares([]), [])
+        self.assertEqual(render.project_shares(self.TOP), [("alpha", 34), ("beta", 33), ("other", 33)])
+
+    def test_not_started_and_unknown_reset(self):
+        fresh, unknown = _win("5h", used=0.0, resets_at=None), _win("7d", used=12.0, resets_at=None)
+        self.assertEqual(render.no_reset_text(fresh), "not started")
+        self.assertEqual(render.no_reset_text(unknown), "reset time unknown")
+        self.assertIsNone(render.no_reset_text(_win()))
+        snap = _snap(fresh, unknown)
+        out = render.pretty(snap, color=False)
+        self.assertIn("0.0%  not started", out)
+        self.assertIn("12.0%  reset time unknown", out)
+        self.assertNotIn("?", out)
+        sb = render.swiftbar(snap, ["/usr/bin/python3", "/x/ai-quota"], "/x/config.toml")
+        self.assertIn("  0%  not started", sb)
+        self.assertIn(" 12%  reset time unknown", sb)
+        self.assertNotIn("resets ?", sb)
+        self.assertIn("5h 0% (not started), 7d 12% (reset time unknown)", render.summary(snap))
+        self.assertIn("Claude 5h 0% 7d 12% not started", render.statusline(snap))
+        self.assertIn("not started", json.loads(render.waybar(snap))["tooltip"])
+
+    def test_status_breakdown_block(self):
+        out = render.pretty(_snap(_win(top=self.TOP, coverage=self.COV)), color=False).splitlines()
+        i = out.index("             by project (this computer):")
+        self.assertEqual(out[i + 1:i + 6], [
+            "               alpha   34%",
+            "               beta    33%",
+            "               other   33%",
+            "             ~41% not from this computer (web, cloud or another machine)",
+            "             ~10% unknown (computer was off or not tracking)"])
+        self.assertNotIn("of logged use", "\n".join(out))
+        # Coverage only: its own heading.
+        out = render.pretty(_snap(_win(coverage=self.COV)), color=False).splitlines()
+        i = out.index("             usage source:")
+        self.assertEqual(out[i + 1], "             ~41% not from this computer (web, cloud or another machine)")
+        # Under SHOW_UNLOGGED_PCT: no coverage lines.
+        small = {"logged_pct": 20.0, "unlogged_pct": 4.9, "unattributed_pct": 1.0}
+        out = render.pretty(_snap(_win(top=self.TOP, coverage=small)), color=False)
+        self.assertNotIn("not from this computer", out)
+        self.assertNotIn("unknown", out)
+
+    def test_swiftbar_breakdown_submenu(self):
+        snap = _snap(_win("5h", coverage=self.COV), _win("7d", top=self.TOP), _win("opus", top=[]))
+        lines = [ln.partition(" | ")[0] for ln in
+                 render.swiftbar(snap, ["/usr/bin/python3", "/x/ai-quota"], "/x/config.toml").split("\n")]
+        i = lines.index("Usage breakdown")
+        self.assertEqual(lines[i + 1:i + 8], [
+            "--5h — usage source",
+            "--   ~41% not from this computer (web, cloud or another machine)",
+            "--   ~10% unknown (computer was off or not tracking)",
+            "--7d — by project (this computer)",
+            "--   alpha   34%",
+            "--   beta    33%",
+            "--   other   33%"])
+        self.assertEqual(lines[i + 8], "---")
+        # Nothing to show: no submenu.
+        out = render.swiftbar(_snap(_win()), ["/usr/bin/python3", "/x/ai-quota"], "/x/config.toml")
+        self.assertNotIn("Usage breakdown", out)
+        self.assertFalse(render.has_breakdown(_win(coverage={"unlogged_pct": 2.0})))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -4,6 +4,27 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.6.2] - 2026-12-09
+
+### Changed
+- GNOME popup: the "where did my usage come from" lines moved out of the window rows into a
+  collapsed **Usage breakdown** item per provider (shown only when there is something in it).
+  Expanded, it lists per window `7d — by project (this computer)`, one line per project with its
+  share, then `~41% not from this computer (web, cloud or another machine)` and
+  `~10% unknown (computer was off or not tracking)` (each from 5% of the window, as before).
+  It stays open across refreshes and reopening the menu (kept in memory only).
+- Plainer wording everywhere: "of logged use" became "by project", "unlogged" became
+  "not from this computer" and "unattributed" became "unknown". `ai-quota status` shows an
+  indented by-project block under each window; the SwiftBar menu gets a "Usage breakdown"
+  submenu per provider; the one-line weekly report text uses the short form
+  (`by project: alpha 75% · beta 25% — ~39% not from this computer`).
+- Project shares are rounded so they add up to 100% (largest remainder), in the CLI and the
+  extension.
+- A window with no reset time says `not started` when nothing is used yet, or
+  `reset time unknown` when it has usage, instead of `resets ? · in ?` (GNOME popup, copied
+  summary, `status`, `statusline`, waybar tooltip, SwiftBar).
+- SwiftBar escaping also neutralises a leading `-` after indentation.
+
 ## [0.6.1] - 2026-12-08
 
 ### Changed

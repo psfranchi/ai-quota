@@ -114,6 +114,13 @@ class ParityTests(unittest.TestCase):
         self.assertIn("report:claude:weekly:x", state)
         self.assertEqual(alerts.check(None, snap(p(last_report=report())), state, NOW_MS), [])
 
+    def test_threshold_body_without_reset_time(self):
+        out = alerts.check(None, snap(p(w(used_pct=80, resets_at=None))), {}, NOW_MS)
+        self.assertEqual(out, [("Claude 5h: 80% used", "Reset time unknown.")])
+        out = alerts.check(None, snap(p(w(used_pct=80))), {}, NOW_MS)
+        self.assertTrue(out[0][1].startswith("Resets "))
+        self.assertNotIn("?", out[0][1])
+
     def test_round_half_up_like_math_round(self):
         self.assertEqual(titles(alerts.check(None, snap(p(w(used_pct=82.5))), {}, NOW_MS)), ["Claude 5h: 83% used"])
 

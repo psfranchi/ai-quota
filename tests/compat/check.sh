@@ -77,6 +77,34 @@ ext_state() {
   echo "${state%%.*} $error"
 }
 
+# With the coverage fixture and the menu open: one collapsed "Usage breakdown"
+# (Claude only); once expanded it stays open across a refresh (the menu is
+# rebuilt) and across closing and reopening the menu. Also checks the Codex
+# window with no reset time and no usage says "not started".
+check_breakdown() {
+  local bd="$ind.menu._getMenuItems().filter(i => i.label?.text === 'Usage breakdown')"
+  local n state found
+  n="$(eval_ok "$bd.length" "breakdown items")"
+  [ "$n" = 1 ] || { fail "fixture coverage: expected 1 'Usage breakdown' item, got ${n:-unknown}"; return; }
+  state="$(eval_ok "String(${bd}[0].menu.isOpen)" "breakdown state")"
+  [ "$state" = '"false"' ] || fail "fixture coverage: breakdown not collapsed at first ($state)"
+  eval_ok "${bd}[0].setSubmenuShown(true); 'ok'" "breakdown expand" > /dev/null
+  sleep 1
+  eval_ok "$ind.refresh(false); 'ok'" "refresh (breakdown)" > /dev/null
+  sleep 3
+  state="$(eval_ok "String(${bd}[0]?.menu.isOpen)" "breakdown state after refresh")"
+  [ "$state" = '"true"' ] || fail "fixture coverage: breakdown did not stay open across a refresh ($state)"
+  eval_ok "$ind.menu.close(false); 'ok'" "menu close (breakdown)" > /dev/null
+  sleep 1
+  eval_ok "$ind.menu.open(false); 'ok'" "menu reopen (breakdown)" > /dev/null
+  sleep 1
+  state="$(eval_ok "String(${bd}[0]?.menu.isOpen)" "breakdown state after reopen")"
+  [ "$state" = '"true"' ] || fail "fixture coverage: breakdown did not stay open after reopening the menu ($state)"
+  found="$(eval_ok "String((function f(a) { return a.get_children().some(c => c.text === 'not started' || f(c)); })($ind.menu.box))" "not started")"
+  [ "$found" = '"true"' ] || fail "fixture coverage: no 'not started' label ($found)"
+  say "fixture coverage: breakdown kept open across refresh and reopen; 'not started' shown"
+}
+
 in_session() {
   : > "$REPORT"
   gsettings set org.gnome.shell enabled-extensions "['$UUID', '$HELPER']"
@@ -162,6 +190,7 @@ in_session() {
       case "$items" in
         ''|*[!0-9]*|0) fail "fixture $fx: menu has no items (${items:-unknown})" ;;
       esac
+      [ "$fx" = coverage ] && check_breakdown
       eval_ok "$ind.menu.close(false); 'ok'" "menu close ($fx)" > /dev/null
       # An empty label is only fine when the "bars" style drew its mini bars.
       bars="$(eval_ok "$ind._bars.visible ? $ind._bars.get_n_children() : 0" "bars ($fx)")"
