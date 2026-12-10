@@ -87,7 +87,7 @@ On user OK, the orchestrator saves the plan to `.agentic/plans/<yyyy-mm-dd>-<slu
 - Behavior changes need tests (or `no test because: …`).
 - Run project test/lint commands from the stack overlay after meaningful changes.
 - If the plan is wrong (including structure/boundaries), stop and re-plan — do not silently expand scope or invent a parallel architecture role.
-- Commits (only when the user asks): sole author = configured human git identity; no AI co-author trailers; never change git config.
+- Commits (only when the user asks): sole author = configured human git identity; no AI co-author trailers; never change git config. Enforced by the `block-dangerous-git` hook (AI trailers and identity overrides are denied) and by `"attribution": false` in `.claude/settings.json`.
 - Builder is not a search engine — spawn explore for broad research.
 - After build: **STOP**. Suggest `reviewer` / `security` / `verifier` — do not auto-run them.
 

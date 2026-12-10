@@ -19,9 +19,32 @@ import argparse
 import json
 import re
 import sys
+from pathlib import Path
 from typing import Any, NoReturn
 
 CLIENTS = ("cursor", "claude", "codex")
+
+# --- Per-app config (.agents/config.json) -------------------------------------
+
+ROOT = Path(__file__).resolve().parent.parent.parent  # .agents/hooks/ -> repo root
+CONFIG_REL = ".agents/config.json"
+# Allowed values per key; the first one is the default.
+CONFIG_CHOICES = {"attribution": ("off", "keep"), "commit_guard": ("on", "off")}
+
+
+def load_config(root: Path | None = None) -> dict[str, str]:
+    """Read ``<root>/.agents/config.json``; any error or unknown value → defaults."""
+    config = {key: choices[0] for key, choices in CONFIG_CHOICES.items()}
+    try:
+        data = json.loads(((root or ROOT) / CONFIG_REL).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return config
+    if isinstance(data, dict):
+        for key, choices in CONFIG_CHOICES.items():
+            if data.get(key) in choices:
+                config[key] = data[key]
+    return config
+
 
 # --- Secret patterns (high-confidence only) ---------------------------------
 
@@ -190,11 +213,43 @@ _CMD_POS = (
 _GIT = _CMD_POS + r"(?:\S*/)?git(?:\s+-[cC]\s+\S+|\s+--[a-z][\w-]*(?:=\S+)?)*\s+"
 # Rest of the same simple command.
 _REST = r"[^;&|]*"
+# AI attribution trailers (matched on the raw command, case-insensitive).
+_AI_TRAILER = re.compile(r"(?i)co-authored-by\s*[:=]|generated with \[?(?:claude code|codex|cursor)")
+# Commit identity keys and env vars (skeletons are lower-cased).
+_IDENT_KEY = r"(?:user|author|committer)\.(?:name|email)\b"
+_IDENT_ENV = re.compile(r"\bgit_(?:author|committer)_(?:name|email)=")
+_IDENTITY_AGENT_MSG = (
+    "Denied: commits must use the user's configured git identity only, with no AI "
+    "Co-authored-by (or similar) trailers. Never change git config or override the "
+    "author/committer."
+)
 
 
-def check_git(command: str) -> tuple[str, str, str] | None:
-    """Return (decision, user_message, agent_message), or None to allow."""
-    verdicts = [v for v in map(_check_git_skeleton, command_skeletons(command)) if v]
+def check_git(command: str, config: dict[str, str] | None = None) -> tuple[str, str, str] | None:
+    """Return (decision, user_message, agent_message), or None to allow.
+
+    ``config`` (default: :func:`load_config`) only relaxes the AI-trailer deny
+    (``attribution: keep``) and the identity-override deny (``commit_guard: off``).
+    """
+    config = config or load_config()
+    guard = config["commit_guard"] != "off"
+    skeletons = command_skeletons(command)
+    verdicts = [v for v in (_check_git_skeleton(s, guard) for s in skeletons) if v]
+    # Trailers live in quotes / heredocs (masked in skeletons): scan the raw text,
+    # but only when a real ``git commit`` runs.
+    if (
+        config["attribution"] != "keep"
+        and _AI_TRAILER.search(command)
+        and any(re.search(_GIT + r"commit\b", s) for s in skeletons)
+    ):
+        verdicts.append(
+            (
+                "deny",
+                "Blocked: AI attribution trailer in a git commit (Co-authored-by / "
+                "Generated with Claude Code / Codex / Cursor). Commits are authored by you only.",
+                _IDENTITY_AGENT_MSG + " Remove the AI trailer from the commit message.",
+            )
+        )
     for wanted in ("deny", "ask"):
         for verdict in verdicts:
             if verdict[0] == wanted:
@@ -202,7 +257,7 @@ def check_git(command: str) -> tuple[str, str, str] | None:
     return None
 
 
-def _check_git_skeleton(lower: str) -> tuple[str, str, str] | None:
+def _check_git_skeleton(lower: str, identity_guard: bool = True) -> tuple[str, str, str] | None:
     # Deny: any git push (including force)
     if re.search(_GIT + r"push\b", lower):
         return (
@@ -248,6 +303,16 @@ def _check_git_skeleton(lower: str) -> tuple[str, str, str] | None:
             "Denied: interactive rebase (git rebase -i) is not allowed for agents.",
         )
 
+    # Deny: commit identity override (git config writes, -c, --author, GIT_AUTHOR_* / GIT_COMMITTER_*)
+    if identity_guard and _identity_override(lower):
+        return (
+            "deny",
+            "Blocked: git identity override (git config user.*/author.*/committer.*, "
+            "-c user.*, --author, GIT_AUTHOR_*/GIT_COMMITTER_*). Commits use your "
+            "configured identity only.",
+            _IDENTITY_AGENT_MSG,
+        )
+
     # Ask: git commit --amend
     if re.search(_GIT + r"commit\b" + _REST + r"--amend\b", lower):
         return (
@@ -267,6 +332,30 @@ def _check_git_skeleton(lower: str) -> tuple[str, str, str] | None:
         )
 
     return None
+
+
+def _identity_override(lower: str) -> bool:
+    if _IDENT_ENV.search(lower):
+        return True
+    # Global ``-c user.name=…`` (``_GIT`` would swallow it as a global option).
+    if re.search(
+        _CMD_POS + r"(?:\S*/)?git(?:\s+-[cC]\s+\S+|\s+--[a-z][\w-]*(?:=\S+)?)*?\s+-c\s+"
+        + _IDENT_KEY + r"=",
+        lower,
+    ):
+        return True
+    if re.search(_GIT + r"commit\b" + _REST + r"\s--author\b", lower):
+        return True
+    # ``git config`` writes on identity keys; reads (no value, --get*, --list) pass.
+    for m in re.finditer(_GIT + r"config\b(" + _REST + r")", lower):
+        args = m.group(1)
+        if not re.search(_IDENT_KEY, args):
+            continue
+        if re.search(r"--(?:unset|unset-all|replace-all|add)\b|^\s*(?:set|unset)\b", args):
+            return True
+        if re.search(_IDENT_KEY + r"\s+[^\s>)]", args) and not re.search(r"--get", args):
+            return True
+    return False
 
 
 # --- CLI / input --------------------------------------------------------------

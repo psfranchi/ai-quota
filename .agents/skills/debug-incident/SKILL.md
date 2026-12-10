@@ -1,9 +1,13 @@
 ---
 name: debug-incident
 description: >-
-  Reproduce, diagnose, and minimally fix bugs or regressions. Use when the user
-  reports an incident, production bug, flaky failure, “doesn’t work”, asks to
-  reproduce, bisect, find a regression, or chase a failing test / runtime error.
+  Reproduce, diagnose and minimally fix a bug or regression: reproduce
+  first, find the root cause, then the smallest fix plus a regression test.
+  Use when something is broken or behaves unexpectedly: the user pastes an
+  error, stack trace or crash, reports a failing or flaky test, a production
+  incident, "doesn't work", "broke after", "why does X happen", or asks to
+  reproduce, bisect or find what changed. Use before proposing any fix whose
+  cause is not yet known.
 ---
 
 # Debug incident

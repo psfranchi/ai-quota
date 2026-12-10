@@ -1,9 +1,13 @@
 ---
 name: migrate-schema
 description: >-
-  Plan and execute schema or data-shape changes safely. Use when the user asks
-  for a migration, schema change, expand/contract rollout, backfill, or
-  zero-downtime DB/API column/table evolution.
+  Plan and execute database schema or data-shape changes safely (expand /
+  contract, backfill, rollback). Use whenever a change adds, removes,
+  renames or retypes a table, column, index or constraint, creates a
+  migration file, backfills or transforms stored data, or changes a
+  persisted or public API payload shape, even when the user just says "add a
+  field to users" or "rename this column". Not for in-memory types with no
+  persisted data.
 ---
 
 # Migrate schema

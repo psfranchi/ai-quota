@@ -1,9 +1,11 @@
 ---
 name: ship-checklist
 description: >-
-  Pre-merge checklist when the user asks to ship / merge-ready: diff scope,
-  tests, secrets, docs, reviewer/security/verifier. Use before opening or
-  merging a PR, when claiming ship-ready, or when the user says ship-checklist.
+  Pre-merge gate: diff scope, tests, secrets, docs, then reviewer + security
+  (parallel) and verifier. Use when the user says ship, ship it,
+  merge-ready, ready to merge, open or merge the PR, or release, and before
+  you claim work is ready to merge. Required for any merge-ready claim; a
+  single review, security or verify ask does not need it.
 ---
 
 # Ship checklist

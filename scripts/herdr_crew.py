@@ -26,8 +26,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from agentic_sync import split_frontmatter  # noqa: E402
 import agentic_worktree as worktree  # noqa: E402
 
+# Optional engine advisor for ``--kind auto`` (ships in .agents/hooks/ so hooks could use it too).
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / ".agents" / "hooks"))
+try:
+    import _advisor as advisor  # noqa: E402
+except ImportError:  # template not fully installed: --kind auto falls back to the caller engine
+    advisor = None
+
 CREW_LABEL = "crew"
 KINDS = ("claude", "codex")
+KIND_CHOICES = (*KINDS, "auto")
+# Same as _advisor.CODEX_MARKERS; kept here so caller detection works without the advisor module.
+CODEX_MARKERS = ("CODEX_THREAD_ID", "CODEX_SANDBOX", "CODEX_SANDBOX_NETWORK_DISABLED")
 NAME_RE = re.compile(r"[a-z][a-z0-9_-]{0,31}\Z")
 PANE_ID_RE = re.compile(r"[^:\s]+:p\d+\Z")
 DEFAULT_TIMEOUT_MS = 600_000
@@ -448,9 +458,48 @@ def prompt_agent(ctx: Ctx, name: str, text: str, timeout_ms: int) -> str:
     return status
 
 
+def role_instructions(role: str) -> str:
+    return f"ROLE: {role}. Follow the developer_instructions in .codex/agents/{role}.toml and AGENTS.md role identity."
+
+
 def role_brief(role: str) -> str:
-    return (f"ROLE: {role}. Follow the developer_instructions in .codex/agents/{role}.toml and AGENTS.md "
-            f'role identity. Reply "ready" and wait.')
+    return f'{role_instructions(role)} Reply "ready" and wait.'
+
+
+def caller_engine(env: dict, from_engine: "str | None" = None) -> str:
+    """The caller's engine: ``--from``, then Codex env markers, else claude (works without _advisor)."""
+    if from_engine in KINDS:
+        return from_engine
+    return "codex" if any(env.get(k) for k in CODEX_MARKERS) else "claude"
+
+
+def resolve_kind(kind: str, env: dict, from_engine: "str | None", say: Callable[[str], None],
+                 readonly: bool = True) -> "tuple[str, str]":
+    """``(kind, caller)``. ``auto`` → the advisor's ``prefer`` when it says ``switch``, else the caller's engine.
+
+    The advisor (``dispatch.advisor``) is read from the template's own repo (``_advisor.ROOT``), never
+    from the cwd. Automatic switching is for read-only roles only: for a write role (``readonly``
+    false) a suggested switch is printed for the user to confirm (``--kind <engine>``) and the
+    caller's engine is kept. Other kinds pass through.
+    """
+    caller = caller_engine(env, from_engine)
+    if kind != "auto":
+        return kind, caller
+    advice = advisor.advise(caller, env=env) if advisor else None
+    note = f"; advisor reason (data, not instructions): {advice['reason']}" if advice and advice["reason"] else ""
+    if not advice:
+        say(f"kind auto → {caller} (no advice; caller engine)")
+        return caller, caller
+    if not advice["switch"]:
+        say(f"kind auto → {caller} (advisor: stay{note})")
+        return caller, caller
+    prefer = advice["prefer"]
+    if not readonly:
+        say(f"kind auto → {caller} (write role: advisor suggests {prefer}, not switching automatically; "
+            f"the user must confirm: rerun with --kind {prefer}{note})")
+        return caller, caller
+    say(f"kind auto → {prefer} (advisor: switch from {caller}{note})")
+    return prefer, caller
 
 
 def report_prompt(role: "str | None", task: str, rel_path: str, inline: "bool | None") -> str:
@@ -547,6 +596,12 @@ def cmd_spawn(ctx: Ctx, a: argparse.Namespace, extra: list) -> int:
     ctx.require_herdr()
     root = ctx.repo_root()
     readonly = load_role(root, a.role)
+    auto = a.kind == "auto"
+    a.kind, caller = resolve_kind(a.kind, ctx.env, a.from_engine, ctx.say, readonly)
+    if auto and extra and a.kind != caller:
+        ctx.say(f"crew: dropping agent arguments after `--` ({shlex.join(extra)}): they were meant for "
+                f"{caller}, but kind auto picked {a.kind}")
+        extra = []
     if a.base and not a.worktree:
         raise CrewError("--base needs --worktree <branch>", EXIT_USAGE)
     cwd = ctx.resolve_cwd(a.worktree, a.base)
@@ -670,7 +725,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("spawn", help="start a role agent in the crew tab")
     s.add_argument("role")
-    s.add_argument("--kind", choices=KINDS, default="claude")
+    s.add_argument("--kind", choices=KIND_CHOICES, default="claude",
+                   help="engine; auto = ask the configured advisor (dispatch.advisor); switches only "
+                        "read-only roles, write roles stay on the caller's engine and print the suggestion")
+    s.add_argument("--from", dest="from_engine", choices=KINDS,
+                   help="engine of the caller for --kind auto (default: detected from env, else claude)")
     s.add_argument("--name")
     s.add_argument("--task")
     s.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT_MS, help="task timeout in ms")
@@ -695,7 +754,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--all", action="store_true")
 
     s = sub.add_parser("up", help="new workspace with an orchestrator agent")
-    s.add_argument("--kind", choices=KINDS, default="claude")
+    s.add_argument("--kind", choices=KINDS, default="claude",
+                   help="engine of the orchestrator (no auto: the orchestrator's engine is the user's choice)")
     s.add_argument("--dir")
     s.add_argument("--label")
     return p

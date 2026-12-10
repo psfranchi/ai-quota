@@ -12,9 +12,15 @@ Source of truth (hand-edited):  <target>/.agents/
   ../overlays/<stack>/    AGENTS.stack.md imported by CLAUDE.md; rules/stack.mdc rendered to
                           .cursor/rules/90-stack.mdc (exactly one real overlay)
 
+Per-app config (app-owned, read only — never written or pruned by the sync):
+  .agents/config.json     {"attribution": "off"|"keep", "commit_guard": "on"|"off"}; missing,
+                          invalid or unknown values → defaults off / on. ``attribution: off``
+                          sets ``"attribution": false`` in .claude/settings.json; ``keep`` drops
+                          that ``false`` (a custom value stays). The hooks read the same file.
+
 Generated (committed, never hand-edit):
   CLAUDE.md (unless a user-owned CLAUDE.md already exists — then only a warning)
-  .claude/agents/<role>.md, .claude/skills/**, .claude/settings.json (``hooks`` key only)
+  .claude/agents/<role>.md, .claude/skills/**, .claude/settings.json (``hooks`` key; ``attribution`` per .agents/config.json)
   .cursor/agents/<role>.md, .cursor/skills/**, .cursor/rules/00-contract.mdc,
   .cursor/rules/20-<name>.mdc, .cursor/rules/90-stack.mdc, .cursor/hooks.json
   (an unmodified .cursor/rules/90-stack-placeholder.mdc is removed once 90-stack.mdc renders)
@@ -43,6 +49,9 @@ CLIENT_ROOTS = {"claude": ".claude/", "cursor": ".cursor/", "codex": ".codex/"}
 CLIENT_EXTRA_FILES = {"claude": ("CLAUDE.md",), "cursor": (), "codex": ()}
 CLAUDE_MD = "CLAUDE.md"
 MANIFEST = ".agents/.sync-manifest.json"
+CONFIG = ".agents/config.json"
+# Allowed values per key; the first one is the default (mirrors .agents/hooks/_hooklib.py).
+CONFIG_CHOICES = {"attribution": ("off", "keep"), "commit_guard": ("on", "off")}
 CLAUDE_SETTINGS = ".claude/settings.json"
 GENERATOR = "scripts/agentic_sync.py"
 CLAUDE_READONLY_DISALLOWED = "Edit, Write, NotebookEdit"
@@ -249,7 +258,7 @@ def render_claude_md(target: Path) -> str:
 - `AGENTS.md` (imported above) is the contract; use its **Claude Code** column of the Tool mapping.
 - Role subagents: `.claude/agents/<role>.md`, generated from `.agents/agents/`. Spawn with the `Agent` tool, `subagent_type: <role>` (our `explorer`, not built-in `Explore`). After a sync, run `/agents` or restart Claude Code to reload them.
 - Plan mode: EnterPlanMode / plan mode (Shift+Tab). No edits until the user OKs the plan. After OK, save it to `.agentic/plans/` (Plan mode itself writes to `~/.claude/plans/`).
-- Hooks: `hooks` key of `.claude/settings.json` (generated; other keys are yours).
+- Hooks: `hooks` key of `.claude/settings.json` (generated). `attribution` follows `.agents/config.json` (default `off` → `false`, no Claude co-author on commits / PRs); other keys are yours.
 - Skills: `.claude/skills/` (copied from `.agents/skills/`). The `herdr` skill is global at `~/.claude/skills/herdr/SKILL.md`; visible panes go through skill `herdr-crew`.
 - Template edits: change `.agents/` or `AGENTS.md`, then run `python3 scripts/agentic_sync.py`.
 """
@@ -385,7 +394,34 @@ def render(target: Path, clients: list[str]) -> tuple[dict[str, bytes], dict[str
     return files, modes
 
 
-def merged_claude_settings(target: Path) -> bytes:
+def load_config(target: Path, warnings: list[str] | None = None) -> dict[str, str]:
+    """Read ``.agents/config.json``; missing / invalid / unknown values → defaults."""
+    config = {key: choices[0] for key, choices in CONFIG_CHOICES.items()}
+    path = target / CONFIG
+    if not path.exists():
+        return config
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = None
+    if not isinstance(data, dict):
+        if warnings is not None:
+            warnings.append(f"{CONFIG} is not a valid JSON object; using defaults")
+        return config
+    for key, choices in CONFIG_CHOICES.items():
+        if key not in data:
+            continue
+        if data[key] in choices:
+            config[key] = data[key]
+        elif warnings is not None:
+            warnings.append(
+                f"{CONFIG}: unknown {key}={data[key]!r} (expected {' | '.join(choices)}); "
+                f"using {choices[0]!r}"
+            )
+    return config
+
+
+def merged_claude_settings(target: Path, config: dict[str, str]) -> bytes:
     path = target / CLAUDE_SETTINGS
     settings: dict = {}
     if path.exists():
@@ -394,6 +430,11 @@ def merged_claude_settings(target: Path) -> bytes:
             raise ValueError(f"{CLAUDE_SETTINGS} is not a JSON object")
         settings = loaded
     settings["hooks"] = claude_hooks()
+    if config["attribution"] == "keep":
+        if settings.get("attribution") is False:  # ours; a custom value stays
+            del settings["attribution"]
+    else:
+        settings.setdefault("attribution", False)
     return dump_json(settings).encode("utf-8")
 
 
@@ -419,6 +460,7 @@ def plan(
     owned, modes = render(target, clients)
     previous = read_manifest(target)
     warnings: list[str] = []
+    config = load_config(target, warnings)
 
     # A CLAUDE.md we did not generate is user-owned: never overwrite it.
     claude_md = target / CLAUDE_MD
@@ -442,7 +484,7 @@ def plan(
 
     desired = dict(owned)
     if "claude" in clients:
-        desired[CLAUDE_SETTINGS] = merged_claude_settings(target)
+        desired[CLAUDE_SETTINGS] = merged_claude_settings(target, config)
     desired[MANIFEST] = dump_json(
         {
             "generated_by": GENERATOR,

@@ -1,10 +1,13 @@
 ---
 name: explore-codebase
 description: >-
-  Spawn a readonly explorer subagent for search, grep, layout discovery,
-  and research so the main/builder context stays clean. Use when locating
-  symbols/files, mapping a subsystem, answering “where/how does X work?”, or
-  gathering evidence before planning or building.
+  Spawn the readonly explorer subagent (our explorer role, not the built-in
+  Explore) for search, grep, locating files and symbols, and mapping how a
+  subsystem works, so the main and builder context stay small. Use when the
+  user asks "where is X", "how does X work", "what calls / uses X", "find
+  all ...", "map / understand this codebase", or before planning or building
+  when the relevant files are not known yet. Use instead of running several
+  broad rg / fdfind searches or reading many files yourself.
 ---
 
 # Explore codebase (context-saving)

@@ -7,6 +7,16 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-10
+
+### Added
+
+- Optional engine advisor for `--kind auto`: set `dispatch.advisor` in `.agents/config.json` to an argv list (e.g. `["ai-quota", "advise", "--json"]`). It runs with `--current <claude|codex>` appended, argv only (no shell), 3 s timeout, env reduced to `PATH` / `HOME` / `LANG` / `LC_ALL` / `XDG_*`, stdin closed, and must print one JSON line `{"prefer": "claude"|"codex"|null, "switch": bool, "reason": str}` (reason reduced to a conservative charset, 200 chars max, printed as advisory data). Unset, missing, slow, non-zero or malformed → no advice. Helper: `.agents/hooks/_advisor.py` (stdlib). The config is read from the template's own repo, never the cwd; `argv[0]` must be a bare name or an absolute / `~/` path. It is code execution: review it like a hook.
+- herdr-crew `spawn --kind auto` and `--from claude|codex`: the advisor's `prefer` when it says `switch`, else the caller's engine (`--from`, Codex env markers, `CLAUDECODE`, default claude); prints `kind auto → <kind> (…)`. Automatic switching is for read-only roles only: a write role stays on the caller's engine and prints the suggestion for the user to confirm with `--kind <engine>`. Agent arguments after `--` are dropped (with a warning) when auto switches engines. `up` has no `auto`.
+- `scripts/agent-run <role> [--kind claude|codex|auto] --task … [--from …] [--dry-run]`: one role agent headless, `codex exec -s read-only|workspace-write -` (role brief + task, sandbox by the role's `readonly`) or `claude -p --agent <role>` (`--permission-mode acceptEdits` for write roles), prompt on stdin, run in the repo root with `AGENTIC_ROLE`, engine env markers removed. `--kind` defaults to the caller's engine; tasks starting with `-` are refused. Installed with the other runtime scripts.
+- Human-only commit authorship is now enforced, not just instructed. `block-dangerous-git` denies, on every client, agent commits whose message carries an AI trailer (`Co-authored-by:`, `Generated with Claude Code`) and identity overrides: `git config` writes to `user` / `author` / `committer` name or email, `git -c user.*=`, `commit --author`, `GIT_AUTHOR_*` / `GIT_COMMITTER_*`. Reads such as `git config user.name` stay allowed. Known gap: `git commit -F file` with a file written by an earlier command.
+- The sync defaults `"attribution": false` in `.claude/settings.json` (Claude Code adds no co-author to commits / PRs); an app's own `attribution` value is kept. `AGENTS.md` Git section and `docs/workflow.md` updated.
+
 ## [0.6.3] - 2026-11-28
 
 ### Added

@@ -93,6 +93,7 @@ Only when the user asks to ship or claims merge-ready (a single R/S/V ask is **n
 | Default | Built-in subagents (Tool mapping row 1) |
 | Visible agents — user says "in crew", "use crew", "in herdr", "visible", "in a pane" | Skill `herdr-crew` / `scripts/herdr-crew spawn <role> [--task …]`: panes in one `crew` tab; engine Claude, `--kind codex` on ask |
 | Quick headless Codex subtask, no pane | `codex exec -s read-only "…"` (read-only unless it is an approved build) |
+| Engine picked by an optional advisor (`dispatch.advisor` in `.agents/config.json`; unset → caller's engine) | `scripts/herdr-crew spawn <role> --kind auto` in herdr, else `scripts/agent-run <role> --kind auto --task "…"`. Switches **read-only roles only**; a write role (builder, `workspace-write`) stays on the caller's engine and prints the suggestion — tell the user, rerun with `--kind <engine>` only after they confirm. `dispatch.advisor` runs code: review it like a hook |
 
 - **Never auto-answer** a blocked agent or an approval prompt — report it and ask the user.
 - Herdr details: [`docs/herdr.md`](docs/herdr.md). Raw pane control: global skill `herdr`.
@@ -159,9 +160,12 @@ Hooks (`.agents/hooks/`, details in its README) enforce this on every client:
 |---------|----------------------|-----------|
 | `git push` (any), `reset --hard`, `clean -f`, `filter-branch`, `rebase -i` | deny | deny |
 | `commit --amend`, non-interactive `rebase` | ask | deny (Codex hooks can't ask — user runs it) |
+| AI trailer in a commit message (`Co-authored-by:`, `Generated with Claude Code`); identity override (`git config` writes to `user.*` / `author.*` / `committer.*` name or email, `git -c user.*=`, `commit --author`, `GIT_AUTHOR_*` / `GIT_COMMITTER_*`) | deny | deny |
 | Secrets in edits / prompts | deny / block | deny / block |
 
-Only real commands count: text in quotes or heredoc bodies is ignored, `bash -c` / `eval` payloads are checked. Codex repo hooks run only after a one-time trust review in the Codex TUI.
+Only real commands count: text in quotes or heredoc bodies is ignored, `bash -c` / `eval` payloads are checked. Exception: for a `git commit`, the message text is scanned for AI trailers. A message read from a file written by an earlier command (`git commit -F file`) is not checked. Codex repo hooks run only after a one-time trust review in the Codex TUI.
+
+Attribution off at the source: the sync writes `"attribution": false` into `.claude/settings.json` (unless the app sets its own value); put the same key in `~/.claude/settings.json` per machine. Cursor: turn off commit attribution in Cursor's settings.
 
 ## Caveman (per role)
 

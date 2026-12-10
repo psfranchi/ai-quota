@@ -1,9 +1,12 @@
 ---
 name: add-test
 description: >-
-  Add the smallest useful test for a behavior or bug. Use when the user asks to
-  add a test, cover a bug, write a characterization / regression test, or notes
-  a missing test for existing or just-fixed behavior.
+  Add the smallest useful test that pins one behavior or bug. Use when the
+  user asks to add or write a test, cover a bug, add a regression or
+  characterization test, cover an untested function, or says "this needs a
+  test" / "there are no tests for X". Also use proactively right after
+  fixing a bug or changing behavior that has no matching test. Not for
+  diagnosing an unknown failure (use debug-incident).
 ---
 
 # Add test
