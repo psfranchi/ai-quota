@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import urllib.parse
@@ -69,6 +71,27 @@ def proxy_warnings() -> list[str]:
     return out
 
 
+def _credentials_file_state(p: Path) -> str:
+    """Doctor state of a credentials file from lstat only (never opened or read).
+
+    A dangling or looping symlink is "broken link", not "not set up": something
+    is there, it just does not resolve."""
+    try:
+        st = os.lstat(p)
+    except FileNotFoundError:
+        return "not set up"
+    except OSError:
+        return "unreadable"
+    if stat.S_ISLNK(st.st_mode):
+        try:
+            os.stat(p)
+        except FileNotFoundError:
+            return "broken link"
+        except OSError as e:
+            return "broken link" if e.errno == errno.ELOOP else "unreadable"
+    return "found"
+
+
 def cmd_doctor(cfg: dict) -> int:
     """Show exactly what this tool reads, writes and contacts."""
     print(f"ai-quota {__version__}")
@@ -95,13 +118,16 @@ def cmd_doctor(cfg: dict) -> int:
             print(f"      {KEYCHAIN_NOTE}")
             continue
         p = Path(source).expanduser()
-        state = "disabled" if not pc.get("enabled", True) else ("found" if p.exists() else "not set up")
+        state = "disabled" if not pc.get("enabled", True) else _credentials_file_state(p)
         print(f"  - {mod.NAME:<7} {p}  [{state}]")
         if state == "not set up" and getattr(mod, "SETUP_HINT", None):
             print(f"      not logged in on this machine: {mod.SETUP_HINT}")
         if pid == "codex" and state == "not set up":
             print("      Codex may be set to keep its login in the system keyring"
                   " (cli_auth_credentials_store); that is not supported yet.")
+        if state == "unreadable":
+            ok = False
+            continue  # permission_problems would hit the same lstat error
         for prob in creds.permission_problems(p):
             ok = False
             print(f"      ⚠ {prob}")

@@ -63,7 +63,7 @@ SERVICE_RE = re.compile(r"[A-Za-z0-9 ._-]{1,128}")
 # Long enough for a person to answer the macOS "allow access" prompt. core
 # extends its fetch deadline by this much when a provider reads the Keychain.
 KEYCHAIN_TIMEOUT_SECONDS = 60
-KEYCHAIN_DENIED = "Keychain access denied or item missing"
+KEYCHAIN_DENIED = "Keychain access denied"
 KEYCHAIN_NOT_FOUND = "Keychain item not found"
 # `security` exits with the low byte of the OSStatus it got. Apple documents
 # errSecItemNotFound = -25300 ("The item cannot be found.", Security framework

@@ -10,6 +10,12 @@ All notable changes to this project are documented here. The format follows
 - CI: the macOS job (Python 3.11 only) runs only on manual dispatch ("Run workflow"); free macOS
   runners queued past the timeout and failed every push. Run it before a release.
 
+### Fixed
+- `doctor`: a credentials path that is a dangling (or looping) symlink shows `[broken link]`
+  instead of `[not set up]`, and a path that cannot be checked shows `[unreadable]`; decided from
+  `lstat` only, the file is never opened. The Keychain denied error now reads "Keychain access
+  denied" (a missing item has been "not set up" since 0.7.1).
+
 ## [0.7.1] - 2026-12-10
 
 ### Changed

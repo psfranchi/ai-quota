@@ -597,6 +597,40 @@ class NotSetUpCollectTests(TempHome):
         self.assertIn(codex.SETUP_HINT, text)
         self.assertNotIn("[missing]", text.split("Local session logs")[0])
 
+    def doctor_credentials_text(self):
+        out = io.StringIO()
+        with mock.patch.object(sys, "platform", "linux"), contextlib.redirect_stdout(out):
+            cli.cmd_doctor(config.load())
+        return out.getvalue().split("Local session logs")[0]
+
+    def test_doctor_credentials_file_states(self):
+        home = Path(os.environ["HOME"])
+        auth = home / ".codex/auth.json"
+        auth.parent.mkdir(parents=True, exist_ok=True)
+        # Missing -> "not set up" with the hint.
+        text = self.doctor_credentials_text()
+        self.assertIn(f"{auth}  [not set up]", text)
+        self.assertIn(codex.SETUP_HINT, text)
+        # Dangling symlink -> "broken link", no "not set up" hint lines.
+        auth.symlink_to(home / "gone.json")
+        text = self.doctor_credentials_text()
+        self.assertIn(f"{auth}  [broken link]", text)
+        self.assertNotIn(f"{auth}  [not set up]", text)
+        self.assertNotIn(codex.SETUP_HINT, text)
+        self.assertNotIn("keyring", text)
+        self.assertIn("is a symlink", text)  # permission_problems still runs
+        # Symlink loop -> "broken link" too.
+        auth.unlink()
+        auth.symlink_to(auth)
+        self.assertIn(f"{auth}  [broken link]", self.doctor_credentials_text())
+        # Regular file -> "found" (content never read; fake data only).
+        auth.unlink()
+        auth.write_text("{}")
+        auth.chmod(0o600)
+        text = self.doctor_credentials_text()
+        self.assertIn(f"{auth}  [found]", text)
+        self.assertNotIn(codex.SETUP_HINT, text)
+
 
 class CommandTests(TempHome):
     def run_cli(self, argv, platform):
