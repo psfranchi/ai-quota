@@ -95,6 +95,7 @@ overwrites, and `ai-quota doctor` lists an old folder it left behind (an old sta
 | `ai-quota statusline` | Claude Code status line |
 | `ai-quota history --hours 48` | trends from local history |
 | `ai-quota breakdown [--window 5h\|week]` | estimated share of each window per project and model, plus the unlogged part |
+| `ai-quota advise [--current claude\|codex] [--json]` | which engine has room for delegated work, e.g. `switch to codex: claude session 92% low (resets 14:30), codex 46%` (cache only; exit 1 when no data) |
 | `ai-quota report [--provider claude\|codex] [--all]` | weekly report of the last ended weekly window |
 | `ai-quota config get` / `config set SECTION.KEY VALUE` | read / change the settings the preferences window offers |
 | `ai-quota swiftbar` | macOS SwiftBar plugin output (also sends due notifications) |
@@ -105,6 +106,70 @@ Claude Code status line, in `~/.claude/settings.json`:
 ```json
 "statusLine": {"type": "command", "command": "ai-quota statusline"}
 ```
+
+### Routing agents: `ai-quota advise`
+For agent orchestrators that can hand work to Claude or Codex. Each provider gets a verdict:
+`ok`, `low` (a window at or above `crit_pct`, or on pace to run out before it resets), `out`
+(a window at 100%) or `unknown` (an error, offline data, or a snapshot over 15 minutes old or dated in the future). Only the
+main `session` and `weekly` windows count; per-model (`weekly_opus`, `weekly_sonnet`) and Codex
+`review_*` windows don't decide the verdict, headroom or binding window.
+`--current claude` stays on Claude unless it is `low`/`out` and Codex is `ok`; it never switches
+to or away from `unknown`. `--json` prints one line:
+```json
+{"version":1,"generated_at":"…","age_s":42,"providers":{"claude":{"verdict":"low","headroom_pct":8,"limit":"session","resets_at":"…","pace":"will_run_out"},"codex":{"verdict":"ok","headroom_pct":54,"limit":"weekly","resets_at":"…","pace":"ok"}},"current":"claude","prefer":"codex","switch":true,"reason":"…"}
+```
+It only reads the cache: no lock wait, no fetch, no network, so it answers at once (also inside a
+sandbox), and `--force` is refused. When the cache is missing or older than `min_fetch_seconds` it
+starts the same detached background refresh as the hook below, for the next call. Exit 1 when no
+provider is usable or the best one is `out` (`prefer` is `null`).
+
+In an [agentic_base](https://github.com/psfranchi/agentic_base) repo, set it as the dispatch advisor in
+`.agents/config.json`: `{"dispatch": {"advisor": ["ai-quota", "advise", "--json"]}}`. Use the bare
+command name (looked up on `PATH`), not an absolute path: that file is committed, so nothing
+machine-specific should go in it.
+
+**Agent skill.** `./install.sh` also installs a `quota-dispatch` skill for Claude Code
+(`~/.claude/skills/quota-dispatch/`, if `~/.claude` exists) and Codex
+(`~/.agents/skills/quota-dispatch/`, if `~/.codex` or `~/.agents` exists). Before delegating
+work the agent runs `ai-quota advise --json --current <itself>`; when `switch` is true:
+- **read-only work** (explore, review, research) goes to the other engine automatically
+  (`codex exec -s read-only` from Claude, `claude -p` with no permission mode from Codex,
+  `herdr agent start --kind …` inside herdr) and the agent says so in one line;
+- **build / write work** (`codex exec -s workspace-write`, `claude -p --permission-mode acceptEdits`)
+  moves only after the agent asks you and you say yes.
+
+The brief goes on stdin (never as an argument) and carries a standing "do not read credential
+files" line. Only delegated work moves; the agent never switches its own engine. Without `ai-quota`, on an error or
+with `switch` false it delegates as usual. A skill folder of the same name that isn't ours (no
+`ai-quota-skill` marker) or is a symlink is left alone; `uninstall.sh` removes only ours.
+
+> **What delegation means.** Delegated work leaves the calling engine's permission rules and
+> hooks: only the other engine's sandbox (`codex exec -s …`) or permission mode (`claude -p`)
+> limits it. The brief, and whatever the other engine reads while working (files, command output),
+> goes to the other vendor (OpenAI for Codex, Anthropic for Claude). From Codex, `claude -p` needs
+> network and writes outside the workspace, so Codex's default sandbox blocks it unless you approve
+> the escalation. To keep any engine away from your logins, add Claude Code deny rules such as
+> `"permissions": {"deny": ["Read(~/.claude/.credentials.json)", "Read(~/.codex/auth.json)"]}`
+> to `~/.claude/settings.json`.
+
+**Claude Code hook (opt-in).** `./install.sh --claude-hook` adds a `PreToolUse` entry for the
+subagent tool (matcher `Agent|Task`) to `~/.claude/settings.json` that runs
+`~/.local/bin/ai-quota hook claude-pretool`. When the other engine has more room it adds a note to
+Claude's context (`additionalContext`); otherwise it prints nothing. The note arrives after that
+spawn is already decided, so it only steers the next one: the current call proceeds as is, further
+read-only work may go to the other engine, build work only after asking you. It never allows,
+denies or asks, reads only the cache (no fetch; at most a non-blocking probe of the fetch lock) and
+always exits 0. When that cache is missing or older than
+`min_fetch_seconds` it starts a detached `ai-quota json` in the background (at most one per
+`min_fetch_seconds`, between 5 and 30 s, none while a fetch is running) so the next spawn sees fresh data; it never waits for it. The edit keeps every other setting and the
+file mode, writes atomically, keeps one backup (`settings.json.ai-quota-backup-<time>`) the first
+time, and refuses a file that is not a JSON object, is a symlink or other non-regular file, or
+changed between reading and writing. Ours is only the entry whose command is exactly
+`<$HOME>/.local/bin/ai-quota hook claude-pretool` (your home folder spelled as `$HOME` spells it);
+an entry written another way (e.g. another path to the same file) is not recognised, so `--add`
+may add a second one and `--remove` leaves it in place. `ai-quota setup claude-hook
+--add|--remove` does the same by hand; `uninstall.sh` removes only that entry. A plain
+`./install.sh` never touches `settings.json`.
 
 ## Security model
 - **Read-only credentials.** It reads `~/.claude/.credentials.json` and `~/.codex/auth.json`

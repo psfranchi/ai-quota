@@ -4,6 +4,40 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.7.0] - 2026-12-10
+
+### Added
+- `ai-quota advise [--current claude|codex] [--json]`: which engine has room for delegated work.
+  Per provider a verdict (`ok`, `low` from `crit_pct` or a pace that runs out before reset,
+  `out` at 100%, `unknown` when not ok, stale or the snapshot is over 15 min old), the headroom
+  and the binding window. With `--current` it stays on that engine unless it is `low`/`out` and
+  the other one is `ok`; it never switches to or away from `unknown`. `--json` prints one compact
+  line (no emails or ids). Only the main `session` / `weekly` windows count (not per-model or
+  Codex `review_*` windows). Served from the cache only (no lock wait, no fetch, no network; `--force`
+  is refused); a missing or stale cache starts a detached background refresh. A snapshot dated in
+  the future is `unknown`. Exit 1 when no provider is usable or the best one is `out`.
+- `quota-dispatch` agent skill, installed by `install.sh` for Claude Code
+  (`~/.claude/skills/`) and Codex (`~/.agents/skills/`): before delegating, check
+  `ai-quota advise`; when `switch` is true, read-only work (`codex exec -s read-only`, `claude -p`
+  without a permission mode) goes to the other engine automatically, build/write work
+  (`-s workspace-write`, `--permission-mode acceptEdits`) only after asking the user. Briefs go on
+  stdin and tell the other engine not to read credential files. Delegated work leaves the calling
+  engine's permission rules and hooks, and the brief plus what the other engine reads go to the
+  other vendor (documented in the skill and README).
+  Only a skill folder carrying the `ai-quota-skill` marker is replaced or removed.
+- `ai-quota hook claude-pretool`: a Claude Code `PreToolUse` hook for the subagent tool that adds
+  an `additionalContext` note when the other engine has more room. The note steers the next
+  delegation only (the current call proceeds; read-only work may move, build work after asking).
+  Cache only, never a permission decision, always exit 0 (also with `--force`). A missing or stale cache (older than `min_fetch_seconds`) starts a detached
+  background `ai-quota json` (argv only, minimal env plus proxy / CA-bundle variables, never
+  waited on), debounced by the fetch
+  lock and a `refresh.spawned` stamp in the cache folder, so the next spawn sees fresh data.
+- `./install.sh --claude-hook` (opt-in) / `ai-quota setup claude-hook --add|--remove`: adds or
+  removes that hook entry in `~/.claude/settings.json` (other settings and the file mode kept,
+  atomic write, one backup taken from the bytes read, invalid JSON, a symlink / non-regular file
+  or a file changed meanwhile refused). `uninstall.sh` removes only ours, using a Python 3.11+
+  found the same way as `install.sh`.
+
 ## [0.6.2] - 2026-12-09
 
 ### Changed

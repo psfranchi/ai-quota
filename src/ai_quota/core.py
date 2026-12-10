@@ -272,6 +272,13 @@ def _reports(results: list[ProviderResult], rows: list[dict], index: dict | None
     return {pid: r for pid in {res.id for res in results} if (r := report.latest(reports, pid))}
 
 
+def cached_snapshot(cfg: dict) -> dict | None:
+    """The last snapshot as `collect` would serve it from the cache, or None.
+    No lock, no fetch, no network: for callers that must never wait (hooks)."""
+    cached = _load_cache()
+    return _from_cache(cached, cfg) if cached else None
+
+
 def _acquire(fd: int, wait: bool) -> bool:
     """flock with a deadline. Returns False if the lock could not be taken."""
     deadline = time.monotonic() + (LOCK_WAIT_SECONDS if wait else 0)

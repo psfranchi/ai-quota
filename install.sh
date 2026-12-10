@@ -35,6 +35,18 @@
 # is set up). A file of that name is replaced only if it is ours (it carries
 # the marker line below); a symlink or someone else's file is left alone.
 #
+# Agent skill: agent-skill/quota-dispatch/SKILL.md is copied to
+# ~/.claude/skills/quota-dispatch/ (Claude Code) and ~/.agents/skills/quota-dispatch/
+# (Codex user skills), on Linux and macOS, when ~/.claude resp. ~/.codex or
+# ~/.agents exists. An existing SKILL.md there is
+# replaced only if it carries the ai-quota-skill marker; a symlink or someone
+# else's skill of that name is left alone with a warning.
+#
+# --claude-hook (opt-in): also add a PreToolUse entry (matcher Agent|Task,
+# command ~/.local/bin/ai-quota hook claude-pretool) to ~/.claude/settings.json
+# via `ai-quota setup claude-hook --add`. Without the flag settings.json is
+# never touched. uninstall.sh removes only that entry.
+#
 # Portable: needs bash, git, tar, Python 3.11+ and POSIX tools only (no GNU
 # find/date). Embedded Python runs isolated (-I: no cwd / user site imports).
 set -euo pipefail
@@ -43,10 +55,12 @@ UUID="ai-quota@psfranchi.github.io"
 EXT_DIR="$HOME/.local/share/gnome-shell/extensions"
 BIN_DIR="$HOME/.local/bin"
 SHARE="$HOME/.local/share/ai-quota"
-PATHS=(bin src extension macos)
+PATHS=(bin src extension macos agent-skill)
 KEEP_OTHER_COPIES=2
 PLUGIN="ai-quota.5m.sh"
 PLUGIN_MARKER="# ai-quota-swiftbar-plugin"
+SKILL="quota-dispatch"
+SKILL_MARKER="<!-- ai-quota-skill:"
 OLD_UUID="ai-credits@local"
 OLD_SHARE="$HOME/.local/share/ai-credits"
 OLD_PLUGIN="ai-credits.5m.sh"
@@ -73,12 +87,15 @@ find_python() {
 }
 
 MODE=pinned
-case "${1:-}" in
-  "") ;;
-  --dev) MODE=dev ;;
-  -h|--help) echo "usage: $0 [--dev]"; exit 0 ;;
-  *) echo "usage: $0 [--dev]" >&2; exit 2 ;;
-esac
+CLAUDE_HOOK=0
+for arg in "$@"; do
+  case "$arg" in
+    --dev) MODE=dev ;;
+    --claude-hook) CLAUDE_HOOK=1 ;;
+    -h|--help) echo "usage: $0 [--dev] [--claude-hook]"; exit 0 ;;
+    *) echo "usage: $0 [--dev] [--claude-hook]" >&2; exit 2 ;;
+  esac
+done
 
 if ! PY="$(find_python)"; then
   echo "ai-quota needs Python 3.11 or newer (macOS: brew install python, or python.org); nothing installed." >&2
@@ -92,7 +109,7 @@ if [ "$MODE" = pinned ]; then
   fi
   if ! git -C "$ROOT" diff --quiet HEAD -- "${PATHS[@]}" \
      || [ -n "$(git -C "$ROOT" ls-files --others --exclude-standard -- "${PATHS[@]}")" ]; then
-    echo "bin/, src/, extension/ or macos/ has uncommitted or untracked changes: commit first (or use --dev)." >&2
+    echo "bin/, src/, extension/, macos/ or agent-skill/ has uncommitted or untracked changes: commit first (or use --dev)." >&2
     exit 1
   fi
   REV="$(git -C "$ROOT" rev-parse --short=12 HEAD)"
@@ -192,6 +209,47 @@ install_swiftbar_plugin() {
   cp -- "$SRC/macos/$PLUGIN" "$dest"
   chmod 755 "$dest"
   echo "SwiftBar plugin installed: $dest"
+}
+
+# 0 if $1 is a real directory owned by us and not writable by others (group
+# write is allowed: per-user groups make it common for ~/.claude, ~/.agents).
+owned_dir() {
+  "$PY" -I -c '
+import os, stat, sys
+st = os.lstat(sys.argv[1])
+ok = stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid() and not st.st_mode & 0o002
+sys.exit(0 if ok else 1)
+' "$1" 2>/dev/null
+}
+
+# Copy the agent skill into the skills folder $1 (created if missing) as
+# $1/$SKILL/SKILL.md, only when the agent's folder $2 exists (it's installed). Only a SKILL.md of ours (marker) is replaced; a symlink,
+# a non-directory or a foreign skill of the same name is left alone.
+install_skill() {
+  local parent="$1" dest="$1/$SKILL" tmp
+  if [ ! -d "$2" ]; then
+    return 0
+  fi
+  mkdir -p -- "$parent"
+  if ! owned_dir "$parent"; then
+    echo "WARNING: $parent is not a directory owned by you, or others can write to it; skill not installed." >&2
+    return 0
+  fi
+  if [ -L "$dest" ] || { [ -e "$dest" ] && [ ! -d "$dest" ]; }; then
+    echo "WARNING: $dest is a symlink or not a directory; left in place, skill not installed." >&2
+    return 0
+  fi
+  if [ -L "$dest/SKILL.md" ] || { [ -e "$dest/SKILL.md" ] && ! { [ -f "$dest/SKILL.md" ] && grep -qF -- "$SKILL_MARKER" "$dest/SKILL.md"; }; }; then
+    echo "WARNING: $dest/SKILL.md exists and is not ours (no ai-quota marker); left in place." >&2
+    return 0
+  fi
+  mkdir -p -- "$dest"
+  tmp="$dest/.SKILL.md.ai-quota-tmp"
+  rm -f -- "$tmp"
+  cp -- "$SRC/agent-skill/$SKILL/SKILL.md" "$tmp"
+  chmod 644 "$tmp"
+  mv -f -- "$tmp" "$dest/SKILL.md"
+  echo "Agent skill installed: $dest/SKILL.md"
 }
 
 # Portable path helpers (no GNU realpath -m / readlink): `readlink` prints a
@@ -334,6 +392,17 @@ fi
 remove_old_copies
 if [ "$MODE" = pinned ]; then
   prune_old_copies
+fi
+install_skill "$HOME/.claude/skills" "$HOME/.claude"
+# Codex reads user skills from ~/.agents/skills.
+if [ -d "$HOME/.codex" ]; then
+  install_skill "$HOME/.agents/skills" "$HOME"
+else
+  install_skill "$HOME/.agents/skills" "$HOME/.agents"
+fi
+if [ "$CLAUDE_HOOK" = 1 ]; then
+  "$PY" -I "$SRC/bin/ai-quota" setup claude-hook --add \
+    || echo "WARNING: Claude Code hook not added (see above); the rest is installed." >&2
 fi
 
 if [ "$OS" = Darwin ]; then

@@ -9,7 +9,7 @@ import sys
 import urllib.parse
 from pathlib import Path
 
-from . import __version__, alerts, config, core, creds, history, http, paths, render, report, usage_logs
+from . import __version__, advise, alerts, claude_hook, config, core, creds, history, http, paths, render, report, usage_logs
 from .model import iso, utcnow
 from .providers import PROVIDERS
 
@@ -270,6 +270,75 @@ def cmd_config(args) -> int:
     return 0
 
 
+def cmd_advise(cfg: dict, args) -> int:
+    """Which engine to send delegated work to. Cache only: no lock wait, no fetch,
+    no network, so it answers at once (callers time out after a few seconds,
+    and a sandboxed caller may have no network). A snapshot over 15 min old
+    rates every engine unknown. When the cache is missing or stale it starts
+    a detached background refresh (claude_hook.maybe_refresh) for next time."""
+    snap = core.cached_snapshot(cfg)
+    adv = advise.advise(snap or {}, cfg, current=args.current)
+    print(core.dumps(adv, separators=(",", ":")) if args.json else render.advise_text(adv))
+    sys.stdout.flush()
+    try:
+        claude_hook.maybe_refresh(snap, cfg)  # after the output; never waited on
+    except Exception:  # noqa: BLE001 - e.g. a read-only sandbox: the answer stands
+        pass
+    return 0 if adv["prefer"] is not None else 1
+
+
+HOOK_STDIN_LIMIT = 1 << 20  # Claude Code's hook JSON; read (bounded) and ignored
+HOOK_ALARM_S = 5  # cache only, so this is a backstop
+
+
+def cmd_hook(argv: list[str]) -> int:
+    """`ai-quota hook claude-pretool`: a hint for Claude Code before it spawns a
+    subagent. Prints an additionalContext note only when work should go to the
+    other engine; otherwise nothing. Reads the cache only (no fetch; at most a
+    non-blocking probe of the fetch lock, released at once), never makes a
+    permission decision and always exits 0 (exit 2 would block
+    the tool call). When the cache is missing or stale it starts a detached
+    background refresh (claude_hook.maybe_refresh) for the next spawn."""
+    import signal
+
+    def _timeout(*_):
+        raise TimeoutError
+
+    try:
+        if hasattr(signal, "SIGALRM"):
+            signal.signal(signal.SIGALRM, _timeout)
+            signal.alarm(HOOK_ALARM_S)
+        if argv != ["claude-pretool"]:
+            print("usage: ai-quota hook claude-pretool", file=sys.stderr)
+            return 0
+        if sys.stdin is not None and not sys.stdin.isatty():
+            sys.stdin.buffer.read(HOOK_STDIN_LIMIT)
+        cfg = config.load()
+        snap = core.cached_snapshot(cfg)
+        out = claude_hook.pretool_output(advise.advise(snap, cfg, current="claude")) if snap else None
+        if out:
+            print(json.dumps(out, separators=(",", ":")))
+            sys.stdout.flush()
+        claude_hook.maybe_refresh(snap, cfg)  # after the output: a detached fetch, never waited on
+    except BaseException:  # noqa: BLE001 - a hint must never fail or block the tool call
+        pass
+    finally:
+        if hasattr(signal, "SIGALRM"):
+            signal.alarm(0)
+    return 0
+
+
+def cmd_setup(args) -> int:
+    """`ai-quota setup claude-hook --add|--remove` (used by install.sh / uninstall.sh)."""
+    try:
+        msg = (claude_hook.add if args.add else claude_hook.remove)(Path.home())
+    except (claude_hook.SettingsError, OSError) as e:
+        print(f"ai-quota: {e}; settings.json left unchanged", file=sys.stderr)
+        return 1
+    print(msg)
+    return 0
+
+
 def _send_alerts(snap: dict) -> int:
     """Run the alert check (macOS only; GNOME has the extension). Never fails the caller."""
     try:
@@ -332,6 +401,12 @@ def _positive_hours(v: str) -> float:
 
 def main(argv: list[str] | None = None) -> int:
     os.umask(0o077)
+    argv = sys.argv[1:] if argv is None else argv
+    # Before anything that could fail, print or move folders. --force means
+    # nothing to the hook (cache only) and is dropped wherever it is.
+    lead = next((i for i, a in enumerate(argv) if a not in ("-f", "--force")), len(argv))
+    if argv[lead:lead + 1] == ["hook"]:
+        return cmd_hook([a for a in argv[lead + 1:] if a not in ("-f", "--force")])
     # One-time move of the pre-0.6.1 ai-credits data folders. Reported on stderr so
     # json / waybar / statusline output stays clean.
     for old, new in paths.migrate_legacy():
@@ -350,6 +425,16 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("line", parents=[common], help="one line, for tmux / scripts")
     sub.add_parser("waybar", parents=[common], help="waybar custom-module JSON")
     sub.add_parser("statusline", parents=[common], help="Claude Code statusLine output")
+    adv = sub.add_parser("advise", help="which engine has room for delegated work (cached data only)")
+    adv.add_argument("--current", choices=tuple(PROVIDERS), help="the engine asking; stay on it unless it is low")
+    adv.add_argument("--json", action="store_true", help="one compact JSON line")
+    hk = sub.add_parser("hook", help="Claude Code hook: hint before a subagent spawn (always exits 0)")
+    hk.add_argument("name", choices=("claude-pretool",))
+    st = sub.add_parser("setup", help="add/remove the opt-in Claude Code hook in ~/.claude/settings.json")
+    st.add_argument("target", choices=("claude-hook",))
+    stg = st.add_mutually_exclusive_group(required=True)
+    stg.add_argument("--add", action="store_true", help="add the PreToolUse entry (idempotent)")
+    stg.add_argument("--remove", action="store_true", help="remove only our entry")
     sw = sub.add_parser("swiftbar", parents=[common], help="macOS SwiftBar plugin output (also sends alerts)")
     sw.add_argument("--copy", action="store_true", help="copy the usage summary to the clipboard")
     sub.add_parser("notify", parents=[common], help="send due usage alerts as macOS notifications")
@@ -370,12 +455,16 @@ def main(argv: list[str] | None = None) -> int:
     cs.add_argument("name", metavar="SECTION.KEY")
     cs.add_argument("value", metavar="VALUE", help='a TOML value, e.g. 70, true, [75, 90, 100], "bars"')
     args = ap.parse_args(argv)
+    if args.cmd == "advise" and args.force:
+        ap.error("advise reads cached data only; --force is not supported")
 
     if args.cmd == "init-config":
         print(("created " if config.init() else "already exists: ") + str(config.path()))
         return 0
     if args.cmd == "config":
         return cmd_config(args)
+    if args.cmd == "setup":
+        return cmd_setup(args)
     try:
         cfg = config.load()
     except Exception as e:
@@ -396,6 +485,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_swiftbar(cfg, args)
     if args.cmd == "notify":
         return cmd_notify(cfg, args)
+    if args.cmd == "advise":
+        return cmd_advise(cfg, args)
     if args.cmd == "statusline" and not sys.stdin.isatty():
         sys.stdin.read()  # Claude Code pipes session JSON; we don't need it
 

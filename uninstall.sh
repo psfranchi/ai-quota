@@ -10,6 +10,8 @@ PLUGIN="ai-quota.5m.sh"
 PLUGIN_MARKER="# ai-quota-swiftbar-plugin"
 # Leftovers of the same install under the name before v0.6.1 (ai-credits) are
 # removed by the same rules.
+SKILL="quota-dispatch"
+SKILL_MARKER="<!-- ai-quota-skill:"
 OLD_UUID="ai-credits@local"
 OLD_EXT_LINK="$HOME/.local/share/gnome-shell/extensions/$OLD_UUID"
 OLD_BIN_LINK="$HOME/.local/bin/ai-credits"
@@ -18,6 +20,25 @@ OLD_PLUGIN="ai-credits.5m.sh"
 OLD_PLUGIN_MARKER="# ai-credits-swiftbar-plugin"
 # AI_QUOTA_OS overrides `uname -s` (used by the tests to exercise the macOS branch).
 OS="${AI_QUOTA_OS:-$(uname -s)}"
+
+# A Python 3.11+ (tomllib) for `ai-quota setup`; same search as install.sh. On
+# macOS /usr/bin/python3 is older, so look where Homebrew and python.org put
+# theirs first.
+find_python() {
+  local candidates=(python3) py
+  if [ "$OS" = Darwin ]; then
+    candidates=(/opt/homebrew/bin/python3 /usr/local/bin/python3
+                /Library/Frameworks/Python.framework/Versions/Current/bin/python3 python3)
+  fi
+  for py in "${candidates[@]}"; do
+    if command -v "$py" >/dev/null 2>&1 \
+       && "$py" -I -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null; then
+      command -v "$py"
+      return 0
+    fi
+  done
+  return 1
+}
 
 # Portable path helpers (no GNU realpath -m / readlink): `readlink` prints a
 # link's target, `resolve` the absolute path with all links resolved (the
@@ -107,6 +128,40 @@ remove_plugin() {
   fi
 }
 
+# Remove the agent skill $1/$SKILL, only if its SKILL.md is ours (a regular
+# file with the marker, in a real directory). Other files in it are kept.
+remove_skill() {
+  local dest="$1/$SKILL"
+  if [ -L "$dest" ]; then
+    echo "WARNING: $dest is a symlink (not installed by us); left in place." >&2
+  elif [ -d "$dest" ]; then
+    if [ -f "$dest/SKILL.md" ] && [ ! -L "$dest/SKILL.md" ] && grep -qF -- "$SKILL_MARKER" "$dest/SKILL.md"; then
+      rm -f -- "$dest/SKILL.md"
+      if rmdir -- "$dest" 2>/dev/null; then
+        echo "Removed agent skill $dest"
+      else
+        echo "Removed $dest/SKILL.md; kept $dest: it holds other files." >&2
+      fi
+    elif [ -e "$dest/SKILL.md" ]; then
+      echo "WARNING: $dest/SKILL.md is not ours (no ai-quota marker); left in place." >&2
+    fi
+  fi
+}
+
+# The opt-in Claude Code hook (install.sh --claude-hook): only our exact entry
+# goes; the rest of settings.json is kept. A file we can't parse is left alone.
+if [ -e "$HOME/.claude/settings.json" ] || [ -L "$HOME/.claude/settings.json" ]; then
+  if ! PY="$(find_python)"; then
+    echo "WARNING: no Python 3.11+ found, so ~/.claude/settings.json was not checked for the ai-quota hook;" >&2
+    echo "         remove any PreToolUse entry running '.local/bin/ai-quota hook claude-pretool' by hand." >&2
+  else
+    "$PY" -I "$ROOT/bin/ai-quota" setup claude-hook --remove \
+      || echo "WARNING: could not check ~/.claude/settings.json for the ai-quota hook (see above)." >&2
+  fi
+fi
+remove_skill "$HOME/.claude/skills"
+remove_skill "$HOME/.agents/skills"
+
 if [ "$OS" != Darwin ]; then
   gnome-extensions disable "$UUID" 2>/dev/null || true
   gnome-extensions disable "$OLD_UUID" 2>/dev/null || true
@@ -145,4 +200,4 @@ except Exception:
     sys.exit(1)
 PY
 fi
-echo "Removed CLI + extension links and installed copies. Data left in ~/.config, ~/.cache, ~/.local/state under ai-quota/ (delete manually if wanted)."
+echo "Removed CLI + extension links, installed copies, the agent skill and the opt-in Claude Code hook. Data left in ~/.config, ~/.cache, ~/.local/state under ai-quota/ (delete manually if wanted)."

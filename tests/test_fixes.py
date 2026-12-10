@@ -8,6 +8,7 @@ import http.client
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import time
@@ -20,7 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _guard  # noqa: E402,F401  (no real Keychain / osascript / network in tests)
 
-from ai_quota import cli, config, core, creds, history, http as aic_http, pace, paths, render  # noqa: E402
+from ai_quota import advise, claude_hook, cli, config, core, creds, history, http as aic_http, pace, paths, render  # noqa: E402
 from ai_quota.model import ProviderResult, Window, iso, round_minute, utcnow  # noqa: E402
 from ai_quota.providers import claude, codex  # noqa: E402
 
@@ -909,6 +910,586 @@ class CliTests(TempHome):
         rc, _, out = self.run_breakdown(["breakdown"], snap, {})
         self.assertEqual(rc, 1)
         self.assertIn("No window data", out)
+
+
+ADVISE_KEYS = {"version", "generated_at", "age_s", "providers", "current", "prefer", "switch", "reason"}
+ADVISE_PROVIDER_KEYS = {"verdict", "headroom_pct", "limit", "resets_at", "pace"}
+
+
+def cx(**kw):
+    return prov(id="codex", name="Codex", **kw)
+
+
+class AdviseTests(unittest.TestCase):
+    cfg = {"general": {"crit_pct": 90}}
+
+    def verdict(self, p, **snap_kw):
+        return advise.verdicts(snap_of(p, **snap_kw), self.cfg)[p["id"]]
+
+    def test_verdict_branches(self):
+        self.assertEqual(self.verdict(prov(windows=[win(used_pct=40.0)]))["verdict"], "ok")
+        self.assertEqual(self.verdict(prov(windows=[win(used_pct=90.0)]))["verdict"], "low")
+        self.assertEqual(self.verdict(prov(windows=[win(used_pct=50.0, pace={"status": "will_run_out"})]))["verdict"],
+                         "low")
+        self.assertEqual(self.verdict(prov(windows=[win(used_pct=100.0)]))["verdict"], "out")
+        self.assertEqual(self.verdict(prov(windows=[win(used_pct=99.0, pace={"status": "exhausted"})]))["verdict"],
+                         "out")
+        # "high" pace alone is not low.
+        self.assertEqual(self.verdict(prov(windows=[win(used_pct=50.0, pace={"status": "high"})]))["verdict"], "ok")
+        for p in (prov(status="error", error="x"), prov(status="expired"), prov(stale=True, windows=[win()]),
+                  prov(windows=[]), prov(windows=[win(used_pct="x")])):
+            self.assertEqual(self.verdict(p), {"verdict": "unknown", "headroom_pct": None, "limit": None,
+                                               "resets_at": None, "pace": None}, p)
+
+    def test_crit_pct_from_config(self):
+        v = advise.verdicts(snap_of(prov(windows=[win(used_pct=60.0)])), {"general": {"crit_pct": 50}})
+        self.assertEqual(v["claude"]["verdict"], "low")
+
+    def test_headroom_and_binding_window(self):
+        v = self.verdict(prov(windows=[win(id="session", used_pct=70.0),
+                                       win(id="weekly", used_pct=60.0, pace={"status": "will_run_out"})]))
+        self.assertEqual((v["verdict"], v["limit"], v["pace"], v["headroom_pct"]), ("low", "weekly", "will_run_out", 30))
+        v = self.verdict(prov(windows=[win(id="session", used_pct=20.0), win(id="weekly", used_pct=46.4)]))
+        self.assertEqual((v["verdict"], v["limit"], v["headroom_pct"]), ("ok", "weekly", 54))
+
+    def test_old_or_undated_snapshot_unknown(self):
+        p = prov(windows=[win()])
+        old = iso(utcnow() - timedelta(minutes=16))
+        self.assertEqual(self.verdict(p, generated_at=old)["verdict"], "unknown")
+        self.assertEqual(self.verdict(p, generated_at=iso(utcnow() - timedelta(minutes=14)))["verdict"], "ok")
+        self.assertEqual(self.verdict(p, generated_at="garbage")["verdict"], "unknown")
+        adv = advise.advise(snap_of(p, cx(windows=[win()]), generated_at=old), self.cfg, "claude")
+        self.assertIsNone(adv["prefer"])
+        self.assertGreaterEqual(adv["age_s"], 16 * 60)
+
+    def choose(self, claude_p, codex_p, current):
+        adv = advise.advise(snap_of(claude_p, codex_p), self.cfg, current)
+        return adv["prefer"], adv["switch"]
+
+    def test_switch_rules(self):
+        ok, low, out = (prov(windows=[win(used_pct=p)]) for p in (40.0, 92.0, 100.0))
+        c_ok, c_low, c_unknown = cx(windows=[win(used_pct=46.0)]), cx(windows=[win(used_pct=95.0)]), cx(status="error")
+        self.assertEqual(self.choose(low, c_ok, "claude"), ("codex", True))
+        self.assertEqual(self.choose(out, c_ok, "claude"), ("codex", True))
+        self.assertEqual(self.choose(low, c_low, "claude"), ("claude", False))
+        self.assertEqual(self.choose(low, c_unknown, "claude"), ("claude", False))
+        self.assertEqual(self.choose(ok, c_ok, "claude"), ("claude", False))
+        # An unknown current engine is never switched away from.
+        self.assertEqual(self.choose(prov(status="error"), c_ok, "claude"), ("claude", False))
+        self.assertEqual(self.choose(ok, c_low, "codex"), ("claude", True))
+
+    def test_no_current_best_verdict_then_headroom(self):
+        self.assertEqual(self.choose(prov(windows=[win(used_pct=92.0)]), cx(windows=[win(used_pct=80.0)]), None),
+                         ("codex", False))
+        self.assertEqual(self.choose(prov(windows=[win(used_pct=10.0)]), cx(windows=[win(used_pct=80.0)]), None),
+                         ("claude", False))
+        self.assertEqual(self.choose(prov(status="error"), cx(windows=[win(used_pct=95.0)]), None), ("codex", False))
+        self.assertEqual(self.choose(prov(status="error"), cx(status="error"), None), (None, False))
+
+    def test_only_main_windows_rate_an_engine(self):
+        """Per-model (weekly_opus / weekly_sonnet) and Codex review_* windows never decide the
+        verdict, headroom or binding window."""
+        v = self.verdict(prov(windows=[win(id="session", used_pct=40.0), win(id="weekly", used_pct=30.0),
+                                       win(id="weekly_opus", used_pct=100.0),
+                                       win(id="weekly_sonnet", used_pct=95.0, pace={"status": "exhausted"})]))
+        self.assertEqual((v["verdict"], v["limit"], v["headroom_pct"]), ("ok", "session", 60))
+        v = self.verdict(cx(windows=[win(id="session", used_pct=20.0), win(id="weekly", used_pct=50.0),
+                                     win(id="review_session", used_pct=100.0),
+                                     win(id="review_weekly", used_pct=99.0, pace={"status": "will_run_out"})]))
+        self.assertEqual((v["verdict"], v["limit"], v["headroom_pct"]), ("ok", "weekly", 50))
+        # Only side windows: nothing to rate.
+        self.assertEqual(self.verdict(prov(windows=[win(id="weekly_opus", used_pct=10.0)]))["verdict"], "unknown")
+        # A high side window never makes Claude switch away.
+        adv = advise.advise(snap_of(prov(windows=[win(used_pct=10.0), win(id="weekly_opus", used_pct=100.0)]),
+                                    cx(windows=[win(used_pct=5.0)])), self.cfg, "claude")
+        self.assertEqual((adv["prefer"], adv["switch"]), ("claude", False))
+
+    def test_no_current_and_best_out_prefers_none(self):
+        self.assertEqual(self.choose(prov(windows=[win(used_pct=100.0)]), cx(windows=[win(used_pct=100.0)]), None),
+                         (None, False))
+        self.assertEqual(self.choose(prov(windows=[win(used_pct=100.0)]), cx(status="error"), None), (None, False))
+        self.assertEqual(self.choose(prov(windows=[win(used_pct=100.0)]), cx(windows=[win(used_pct=95.0)]), None),
+                         ("codex", False))
+
+    def test_future_snapshot_is_unknown_and_stale(self):
+        future = iso(utcnow() + timedelta(minutes=5))
+        p = prov(windows=[win()])
+        self.assertEqual(self.verdict(p, generated_at=future)["verdict"], "unknown")
+        adv = advise.advise(snap_of(p, cx(windows=[win()]), generated_at=future), self.cfg, "claude")
+        self.assertIsNone(adv["prefer"])
+        self.assertLess(adv["age_s"], 0)
+        # The hook's refresh check agrees: a future snapshot is stale.
+        self.assertTrue(claude_hook._is_stale({"generated_at": future}, 60))
+        self.assertFalse(claude_hook._is_stale({"generated_at": iso(utcnow())}, 60))
+
+    def test_json_keys_and_no_identity(self):
+        p = prov(plan="max", windows=[win(used_pct=92.0)], extras={"email": "me@example.com", "account_id": "acc_1"})
+        adv = advise.advise(snap_of(p, cx(windows=[win()])), self.cfg, "claude")
+        self.assertEqual(set(adv), ADVISE_KEYS)
+        for v in adv["providers"].values():
+            self.assertEqual(set(v), ADVISE_PROVIDER_KEYS)
+        text = json.dumps(adv)
+        for leak in ("example.com", "acc_1", "max"):
+            self.assertNotIn(leak, text)
+
+    def test_text_cleaned(self):
+        p = prov(id="cla\x1b[2Jude", windows=[win(used_pct=92.0)])
+        adv = advise.advise(snap_of(p, cx(windows=[win(used_pct=46.0)])), self.cfg, None)
+        line = render.advise_text(adv)
+        self.assertNotIn("\x1b", line)
+        self.assertRegex(line, r"^prefer codex: cla\[2Jude session 92% low \(resets \d\d:\d\d\), codex 46%$")
+        none = advise.advise(snap_of(prov(status="error")), self.cfg, None)
+        self.assertEqual(render.advise_text(none), "no usable quota data: claude unknown")
+
+
+class AdviseCliTests(TempHome):
+    """`ai-quota advise` is cache only: never a lock wait or a fetch; a stale cache only
+    starts the detached background refresh."""
+    run_cli = CliTests.run_cli
+
+    def write_snap(self, snap):
+        d = paths.ensure_private_dir(paths.cache_dir())
+        (d / "last.json").write_text(json.dumps(snap))
+
+    def run_advise(self, argv):
+        out = io.StringIO()
+        with mock.patch.object(cli.core, "collect") as col, mock.patch.object(cli.core, "_collect_locked") as locked, \
+                mock.patch.object(cli.core, "_fetch_all") as fetch_all, \
+                mock.patch.object(claude_hook.subprocess, "Popen") as self.popen, contextlib.redirect_stdout(out):
+            rc = cli.main(argv)
+        for m in (col, locked, fetch_all):
+            m.assert_not_called()
+        return rc, out.getvalue()
+
+    def test_advise_json_and_exit_codes(self):
+        self.write_snap(snap_of(prov(windows=[win(used_pct=92.0)]), cx(windows=[win(used_pct=46.0)])))
+        rc, out = self.run_advise(["advise", "--json", "--current", "claude"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(out.strip().splitlines()), 1)
+        adv = json.loads(out)
+        self.assertEqual(set(adv), ADVISE_KEYS)
+        self.assertEqual((adv["prefer"], adv["switch"], adv["current"]), ("codex", True, "claude"))
+        self.popen.assert_not_called()  # fresh cache: no refresh
+        rc, out = self.run_advise(["advise"])
+        self.assertEqual(rc, 0)
+        self.assertTrue(out.startswith("prefer codex: "))
+        self.write_snap(snap_of(prov(status="error"), cx(stale=True, windows=[win()])))
+        rc, out = self.run_advise(["advise", "--json"])
+        self.assertEqual(rc, 1)
+        self.assertIsNone(json.loads(out)["prefer"])
+
+    def test_stale_cache_never_fetches_and_starts_refresh(self):
+        self.write_snap(snap_of(prov(windows=[win(used_pct=92.0)]), cx(windows=[win(used_pct=46.0)]),
+                                generated_at=iso(utcnow() - timedelta(minutes=5))))  # > min_fetch_seconds 60
+        rc, out = self.run_advise(["advise", "--json", "--current", "claude"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(json.loads(out)["prefer"], "codex")  # still answered from the cache (< 15 min)
+        self.popen.assert_called_once()
+        self.assertEqual(self.popen.call_args.args[0][-1], "json")
+
+    def test_missing_cache_answers_unknown_and_starts_refresh(self):
+        rc, out = self.run_advise(["advise", "--json", "--current", "claude"])
+        self.assertEqual(rc, 1)
+        self.assertEqual((json.loads(out)["prefer"], json.loads(out)["switch"]), (None, False))
+        self.popen.assert_called_once()
+
+    def test_refresh_failure_keeps_the_answer(self):
+        self.write_snap(snap_of(prov(windows=[win(used_pct=92.0)]), cx(windows=[win(used_pct=46.0)]),
+                                generated_at=iso(utcnow() - timedelta(minutes=5))))
+        out = io.StringIO()
+        with mock.patch.object(cli.claude_hook, "maybe_refresh", side_effect=PermissionError("sandbox")), \
+                contextlib.redirect_stdout(out):
+            self.assertEqual(cli.main(["advise", "--json", "--current", "claude"]), 0)
+        self.assertEqual(json.loads(out.getvalue())["prefer"], "codex")
+
+    def test_advise_rejects_force(self):
+        for argv in (["advise", "--force"], ["--force", "advise"], ["-f", "advise", "--json"],
+                     ["advise", "--current", "gemini"]):
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as cm:
+                self.run_cli(argv)
+            self.assertEqual(cm.exception.code, 2, argv)
+
+
+class AdviseContractTests(TempHome):
+    """The real `ai-quota advise --json` (a subprocess of bin/ai-quota) against a copy of the
+    rules agentic_base's advisor validates it with. A fresh cache and a long
+    min_fetch_seconds mean no background refresh (and so no network) is started."""
+
+    LAUNCHER = Path(__file__).resolve().parents[1] / "bin" / "ai-quota"
+
+    @staticmethod
+    def validate(stdout: str, rc: int, current: str) -> dict:
+        """Copy of the consumer's checks: exit 0, the last stdout line is the JSON object,
+        prefer in {claude, codex, null}, switch a bool, reason a str, and switch=true
+        implies prefer is set and differs from current."""
+        assert rc == 0, rc
+        lines = stdout.strip().splitlines()
+        assert lines, "no output"
+        adv = json.loads(lines[-1])
+        assert isinstance(adv, dict)
+        assert adv.get("prefer") in ("claude", "codex", None), adv.get("prefer")
+        assert isinstance(adv.get("switch"), bool)
+        assert isinstance(adv.get("reason"), str)
+        if adv["switch"]:
+            assert adv["prefer"] is not None and adv["prefer"] != current
+        return adv
+
+    def run_real(self, snap, current):
+        d = paths.ensure_private_dir(paths.cache_dir())
+        (d / "last.json").write_text(json.dumps(snap))
+        paths.ensure_private_dir(paths.config_dir())
+        config.path().write_text("[general]\nmin_fetch_seconds = 86400\n")
+        env = {k: os.environ[k] for k in ("XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "HOME")}
+        env["PATH"] = os.environ.get("PATH", "")
+        r = subprocess.run([sys.executable, "-I", str(self.LAUNCHER), "advise", "--json", "--current", current],
+                           capture_output=True, text=True, env=env, timeout=20)
+        self.assertFalse((d / claude_hook.REFRESH_STAMP).exists())  # no refresh was started
+        return r
+
+    def test_switch_and_stay_pass_the_consumer_rules(self):
+        r = self.run_real(snap_of(prov(windows=[win(used_pct=95.0)]), cx(windows=[win(used_pct=30.0)])), "claude")
+        adv = self.validate(r.stdout, r.returncode, "claude")
+        self.assertEqual((adv["prefer"], adv["switch"]), ("codex", True))
+        r = self.run_real(snap_of(prov(windows=[win(used_pct=10.0)]), cx(windows=[win(used_pct=30.0)])), "claude")
+        adv = self.validate(r.stdout, r.returncode, "claude")
+        self.assertEqual((adv["prefer"], adv["switch"]), ("claude", False))
+        r = self.run_real(snap_of(prov(windows=[win(used_pct=10.0)]), cx(windows=[win(used_pct=97.0)])), "codex")
+        self.assertEqual(self.validate(r.stdout, r.returncode, "codex")["prefer"], "claude")
+
+
+class ClaudePreToolHookTests(TempHome):
+    """`ai-quota hook claude-pretool`: cache only, a note only on switch, always exit 0."""
+
+    def write_snap(self, snap):
+        d = paths.ensure_private_dir(paths.cache_dir())
+        (d / "last.json").write_text(json.dumps(snap))
+
+    def run_hook(self, stdin=b'{"tool_name":"Agent","tool_input":{"prompt":"x"}}', argv=("hook", "claude-pretool"),
+                 popen_error=None):
+        out, err = io.StringIO(), io.StringIO()
+        fake_in = io.TextIOWrapper(io.BytesIO(stdin))
+        # Popen is always mocked: a real background refresh would fetch from the network.
+        with mock.patch.object(sys, "stdin", fake_in), mock.patch.object(cli.core, "collect") as col, \
+                mock.patch.object(claude_hook.subprocess, "Popen", side_effect=popen_error) as self.popen, \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = cli.main(list(argv))
+        col.assert_not_called()  # never a lock or a fetch in the hook process
+        return rc, out.getvalue()
+
+    def test_switch_prints_additional_context_only(self):
+        self.write_snap(snap_of(prov(windows=[win(used_pct=95.0)]), cx(windows=[win(used_pct=40.0)])))
+        rc, out = self.run_hook()
+        self.assertEqual(rc, 0)
+        data = json.loads(out)
+        self.assertEqual(set(data), {"hookSpecificOutput"})
+        hso = data["hookSpecificOutput"]
+        self.assertEqual(set(hso), {"hookEventName", "additionalContext"})
+        self.assertEqual(hso["hookEventName"], "PreToolUse")
+        self.assertIn("codex", hso["additionalContext"])
+        self.assertIn("claude session 95%", hso["additionalContext"])
+        self.assertNotIn("permissionDecision", out)
+
+    def test_no_switch_is_silent(self):
+        for snap in (snap_of(prov(windows=[win(used_pct=40.0)]), cx(windows=[win(used_pct=95.0)])),
+                     snap_of(prov(windows=[win(used_pct=95.0)]), cx(windows=[win(used_pct=95.0)])),
+                     snap_of(prov(windows=[win(used_pct=95.0)]), cx(status="error", error="x")),
+                     # older than 15 min: unknown, no switch
+                     snap_of(prov(windows=[win(used_pct=95.0)]), cx(windows=[win(used_pct=5.0)]),
+                             generated_at=iso(utcnow() - timedelta(hours=1)))):
+            self.write_snap(snap)
+            self.assertEqual(self.run_hook(), (0, ""))
+
+    def test_errors_are_silent_exit_0(self):
+        self.assertEqual(self.run_hook(), (0, ""))  # no cache
+        d = paths.ensure_private_dir(paths.cache_dir())
+        (d / "last.json").write_text("not json")
+        self.assertEqual(self.run_hook(), (0, ""))
+        self.write_snap(snap_of(prov(windows=[win(used_pct=95.0)]), cx(windows=[win(used_pct=40.0)])))
+        paths.ensure_private_dir(paths.config_dir())
+        config.path().write_text("this is = = not toml")
+        self.assertEqual(self.run_hook(), (0, ""))
+        config.path().unlink()
+        with mock.patch.object(cli.advise, "advise", side_effect=RuntimeError("boom")):
+            self.assertEqual(self.run_hook(), (0, ""))
+        self.assertEqual(self.run_hook(argv=("hook", "other")), (0, ""))
+        self.assertEqual(self.run_hook(argv=("hook",)), (0, ""))
+        self.assertEqual(self.run_hook(stdin=b"\xff" * (3 << 20)), self.run_hook())  # big / binary stdin
+
+    SWITCH = staticmethod(lambda **kw: snap_of(prov(windows=[win(used_pct=95.0)]), cx(windows=[win(used_pct=40.0)]),
+                                               **kw))
+
+    def test_stale_cache_starts_one_detached_refresh(self):
+        self.write_snap(self.SWITCH(generated_at=iso(utcnow() - timedelta(minutes=5))))  # > min_fetch_seconds 60
+        rc, out = self.run_hook()
+        self.assertEqual(rc, 0)
+        self.assertIn("additionalContext", out)  # still answered from the cache
+        self.popen.assert_called_once()
+        args, kw = self.popen.call_args
+        self.assertEqual(args[0], [sys.executable, "-I", str(claude_hook._launcher()), "json"])
+        self.assertTrue(claude_hook._launcher().is_file())
+        self.assertEqual(kw["stdin"], claude_hook.subprocess.DEVNULL)
+        self.assertEqual(kw["stdout"], claude_hook.subprocess.DEVNULL)
+        self.assertEqual(kw["stderr"], claude_hook.subprocess.DEVNULL)
+        self.assertTrue(kw["start_new_session"])
+        self.assertTrue(kw["close_fds"])
+        self.assertNotIn("shell", kw)
+        self.assertEqual(kw["cwd"], str(self.base / "home"))
+        self.assertTrue(set(kw["env"]) <= set(claude_hook._ENV_KEEP) | {k for k in kw["env"] if k.startswith("XDG_")})
+        self.assertEqual(kw["env"]["XDG_CACHE_HOME"], str(self.base / "cache"))
+        stamp = paths.cache_dir() / claude_hook.REFRESH_STAMP
+        self.assertEqual(stamp.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(stamp.stat().st_size, 0)
+        # A burst of spawns right after: debounced by the stamp.
+        self.run_hook()
+        self.popen.assert_not_called()
+
+    def test_refresh_env_keeps_proxy_and_ca_vars_only(self):
+        extra = {"HTTPS_PROXY": "http://proxy:3128", "https_proxy": "http://p:1", "HTTP_PROXY": "http://proxy:3128",
+                 "http_proxy": "http://p:2", "NO_PROXY": "localhost", "no_proxy": "127.0.0.1",
+                 "SSL_CERT_FILE": "/etc/ca.pem", "SSL_CERT_DIR": "/etc/certs", "AWS_SECRET_ACCESS_KEY": "nope",
+                 "ANTHROPIC_API_KEY": "nope", "PYTHONPATH": "/evil"}
+        with mock.patch.dict(os.environ, extra):
+            self.run_hook()
+        env = self.popen.call_args.kwargs["env"]
+        for k, v in extra.items():
+            if v == "nope" or k == "PYTHONPATH":
+                self.assertNotIn(k, env)
+            else:
+                self.assertEqual(env[k], v, k)
+
+    def test_force_before_or_after_hook_is_the_same_hook(self):
+        self.write_snap(self.SWITCH())
+        plain = self.run_hook()
+        self.assertIn("additionalContext", plain[1])
+        for argv in (("--force", "hook", "claude-pretool"), ("-f", "hook", "claude-pretool"),
+                     ("hook", "claude-pretool", "--force")):
+            self.assertEqual(self.run_hook(argv=argv), plain, argv)
+        self.assertEqual(self.run_hook(argv=("--force", "hook", "other")), (0, ""))
+
+    def test_note_is_for_the_next_delegation_and_asks_before_build(self):
+        adv = {"switch": True, "prefer": "codex", "reason": "claude session 95% low, codex 40%"}
+        note = claude_hook.pretool_output(adv)["hookSpecificOutput"]["additionalContext"]
+        self.assertNotIn("without asking", note)
+        self.assertIn("This call proceeds as is", note)
+        self.assertIn("read-only", note)
+        self.assertIn("ask the user before sending build/write work to codex", note)
+        self.assertNotIn("workspace-write", note)
+        self.assertIn("claude session 95% low", note)
+        # A long reason is cut, the guidance never is.
+        long = claude_hook.pretool_output({**adv, "reason": "x" * 1000})["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("ask the user before sending build/write work", long)
+
+    def test_missing_cache_starts_refresh(self):
+        self.assertEqual(self.run_hook(), (0, ""))
+        self.popen.assert_called_once()
+
+    def test_fresh_cache_does_not_refresh(self):
+        self.write_snap(self.SWITCH())
+        rc, out = self.run_hook()
+        self.assertIn("additionalContext", out)
+        self.popen.assert_not_called()
+
+    def test_running_fetch_does_not_refresh(self):
+        self.write_snap(self.SWITCH(generated_at=iso(utcnow() - timedelta(minutes=5))))
+        d = paths.ensure_private_dir(paths.cache_dir())
+        fd = os.open(d / "fetch.lock", os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.run_hook()
+            self.popen.assert_not_called()
+        finally:
+            os.close(fd)
+        self.run_hook()  # lock released: the probe never kept it
+        self.popen.assert_called_once()
+
+    def test_recent_stamp_debounces_and_old_one_does_not(self):
+        self.write_snap(self.SWITCH(generated_at=iso(utcnow() - timedelta(minutes=5))))
+        stamp = paths.ensure_private_dir(paths.cache_dir()) / claude_hook.REFRESH_STAMP
+        stamp.touch(mode=0o600)
+        self.run_hook()
+        self.popen.assert_not_called()
+        old = time.time() - 120
+        os.utime(stamp, (old, old))
+        self.run_hook()
+        self.popen.assert_called_once()
+
+    def test_min_fetch_zero_is_always_stale_but_debounced(self):
+        paths.ensure_private_dir(paths.config_dir())
+        config.path().write_text("[general]\nmin_fetch_seconds = 0\n")
+        self.write_snap(self.SWITCH())
+        self.run_hook()
+        self.popen.assert_called_once()
+        self.run_hook()
+        self.popen.assert_not_called()
+
+    def test_popen_failure_is_silent(self):
+        self.write_snap(self.SWITCH(generated_at=iso(utcnow() - timedelta(minutes=5))))
+        rc, out = self.run_hook(popen_error=OSError("no exec"))
+        self.assertEqual(rc, 0)
+        self.assertIn("additionalContext", out)
+
+    def test_bad_config_does_not_refresh(self):
+        paths.ensure_private_dir(paths.config_dir())
+        config.path().write_text("this is = = not toml")
+        self.assertEqual(self.run_hook(), (0, ""))
+        self.popen.assert_not_called()
+
+    def test_output_has_no_permission_decision(self):
+        adv = {"switch": True, "prefer": "codex\x1b[2J", "reason": "claude session 99% low\n" + "x" * 1000}
+        out = claude_hook.pretool_output(adv)
+        self.assertEqual(set(out["hookSpecificOutput"]), {"hookEventName", "additionalContext"})
+        note = out["hookSpecificOutput"]["additionalContext"]
+        self.assertLessEqual(len(note), claude_hook.MAX_CONTEXT)
+        self.assertNotIn("\x1b", note)
+        self.assertNotIn("\n", note)
+        for adv in ({"switch": False, "prefer": "codex"}, {"switch": True, "prefer": None}, {}, {"switch": "yes"}):
+            self.assertIsNone(claude_hook.pretool_output(adv))
+
+
+class ClaudeSettingsTests(TempHome):
+    """`ai-quota setup claude-hook --add|--remove` edits ~/.claude/settings.json safely."""
+
+    def setUp(self):
+        super().setUp()
+        self.home = self.base / "home"
+        (self.home / ".claude").mkdir(parents=True)
+        self.path = self.home / ".claude/settings.json"
+        self.cmd = claude_hook.command_for(self.home)
+
+    def setup_cli(self, flag):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = cli.main(["setup", "claude-hook", flag])
+        return rc, out.getvalue() + err.getvalue()
+
+    def backups(self):
+        return sorted(p.name for p in self.path.parent.iterdir() if ".ai-quota-backup-" in p.name)
+
+    def ours(self, data):
+        return [h for e in data.get("hooks", {}).get("PreToolUse", []) for h in e["hooks"]
+                if h.get("command") == self.cmd]
+
+    def test_add_remove_idempotent_and_preserving(self):
+        original = {"model": "opus", "permissions": {"allow": ["Bash(ls)"]},
+                    "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "x"}]}],
+                              "Stop": [{"hooks": [{"type": "command", "command": "y"}]}]}}
+        self.path.write_text(json.dumps(original))
+        self.path.chmod(0o640)
+        self.assertEqual(self.setup_cli("--add")[0], 0)
+        self.assertEqual(self.setup_cli("--add")[0], 0)
+        data = json.loads(self.path.read_text())
+        self.assertEqual(len(self.ours(data)), 1)
+        entry = data["hooks"]["PreToolUse"][-1]
+        self.assertEqual(entry["matcher"], "Agent|Task")
+        self.assertEqual(entry["hooks"], [{"type": "command", "command": self.cmd, "timeout": 10}])
+        self.assertTrue(self.cmd.endswith("/.local/bin/ai-quota hook claude-pretool"))
+        self.assertEqual({k: data[k] for k in ("model", "permissions")},
+                         {k: original[k] for k in ("model", "permissions")})
+        self.assertEqual(data["hooks"]["Stop"], original["hooks"]["Stop"])
+        self.assertEqual(data["hooks"]["PreToolUse"][0], original["hooks"]["PreToolUse"][0])
+        self.assertEqual(self.path.stat().st_mode & 0o777, 0o640)
+        backups = self.backups()
+        self.assertEqual(len(backups), 1)
+        self.assertEqual(json.loads((self.path.parent / backups[0]).read_text()), original)
+        self.assertEqual(self.setup_cli("--remove")[0], 0)
+        self.assertEqual(self.setup_cli("--remove")[0], 0)
+        self.assertEqual(json.loads(self.path.read_text()), original)
+        self.assertEqual(self.path.stat().st_mode & 0o777, 0o640)
+        self.assertEqual(self.backups(), backups)  # the backup is made once
+        self.assertEqual(sorted(p.name for p in self.path.parent.iterdir()), sorted(["settings.json", *backups]))
+
+    def test_remove_keeps_other_hooks_in_a_shared_entry_and_cleans_empty(self):
+        self.path.write_text(json.dumps({"hooks": {"PreToolUse": [{"matcher": "Agent|Task", "hooks": [
+            {"type": "command", "command": self.cmd}, {"type": "command", "command": "mine"}]}]}}))
+        self.assertEqual(self.setup_cli("--remove")[0], 0)
+        self.assertEqual(json.loads(self.path.read_text())["hooks"]["PreToolUse"][0]["hooks"],
+                         [{"type": "command", "command": "mine"}])
+        self.path.write_text(json.dumps({"a": 1}))
+        self.assertEqual(self.setup_cli("--add")[0], 0)
+        self.assertEqual(self.setup_cli("--remove")[0], 0)
+        self.assertEqual(json.loads(self.path.read_text()), {"a": 1})
+
+    def test_missing_file_created_private(self):
+        self.assertEqual(self.setup_cli("--remove")[0], 0)
+        self.assertFalse(self.path.exists())
+        self.assertEqual(self.setup_cli("--add")[0], 0)
+        self.assertEqual(len(self.ours(json.loads(self.path.read_text()))), 1)
+        self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.backups(), [])
+
+    def test_refuses_invalid_or_unsafe(self):
+        for text in ("{not json", "[1, 2]", '{"hooks": []}', '{"hooks": {"PreToolUse": {}}}', '"x"'):
+            self.path.write_text(text)
+            for flag in ("--add", "--remove"):
+                rc, msg = self.setup_cli(flag)
+                if flag == "--remove" and text == '{"hooks": []}':
+                    self.assertEqual(rc, 1, (text, flag))
+                self.assertEqual(self.path.read_text(), text, (text, flag))
+            self.assertEqual(self.setup_cli("--add")[0], 1, text)
+            self.assertIn("left unchanged", self.setup_cli("--add")[1])
+        self.assertEqual(self.backups(), [])
+        self.path.unlink()
+        real = self.base / "dotfiles-settings.json"
+        real.write_text("{}")
+        self.path.symlink_to(real)
+        self.assertEqual(self.setup_cli("--add")[0], 1)
+        self.assertEqual(real.read_text(), "{}")
+        self.assertTrue(self.path.is_symlink())
+        self.path.unlink()
+        (self.home / ".claude").rmdir()
+        rc, msg = self.setup_cli("--add")
+        self.assertEqual(rc, 1)
+        self.assertIn("is Claude Code installed", msg)
+
+    def test_fifo_refused_without_blocking(self):
+        os.mkfifo(self.path)
+        for flag in ("--add", "--remove"):
+            rc, msg = self.setup_cli(flag)
+            self.assertEqual(rc, 1, flag)
+            self.assertIn("not a regular file", msg)
+        self.assertEqual(self.backups(), [])
+
+    def test_changed_between_read_and_write_is_refused(self):
+        self.path.write_text('{"model": "opus"}')
+        real_mkstemp = claude_hook.tempfile.mkstemp
+
+        def racing_mkstemp(*a, **kw):
+            # Another editor replaces settings.json while we prepare ours.
+            other = self.path.with_name("other.json")
+            other.write_text('{"model": "sonnet"}')
+            os.replace(other, self.path)
+            return real_mkstemp(*a, **kw)
+
+        with mock.patch.object(claude_hook.tempfile, "mkstemp", side_effect=racing_mkstemp):
+            rc, msg = self.setup_cli("--add")
+        self.assertEqual(rc, 1)
+        self.assertIn("changed while we were editing", msg)
+        self.assertEqual(json.loads(self.path.read_text()), {"model": "sonnet"})  # theirs kept
+        self.assertFalse([p for p in self.path.parent.iterdir() if p.name.startswith(".settings.json.")])
+        # The backup holds the bytes we read, not the file as it is now.
+        self.assertEqual([(self.path.parent / b).read_text() for b in self.backups()], ['{"model": "opus"}'])
+
+    def test_created_meanwhile_is_refused(self):
+        real_mkstemp = claude_hook.tempfile.mkstemp
+
+        def racing_mkstemp(*a, **kw):
+            self.path.write_text('{"x": 1}')
+            return real_mkstemp(*a, **kw)
+
+        with mock.patch.object(claude_hook.tempfile, "mkstemp", side_effect=racing_mkstemp):
+            self.assertEqual(self.setup_cli("--add")[0], 1)
+        self.assertEqual(json.loads(self.path.read_text()), {"x": 1})
+
+    def test_backup_comes_from_the_bytes_read(self):
+        self.path.write_bytes(b'{"a": 1}')
+        with mock.patch("builtins.open", side_effect=AssertionError("settings.json re-opened")):
+            self.assertEqual(self.setup_cli("--add")[0], 0)
+        self.assertEqual([(self.path.parent / b).read_bytes() for b in self.backups()], [b'{"a": 1}'])
+
+    def test_add_and_remove_flags_required(self):
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as cm:
+            cli.main(["setup", "claude-hook"])
+        self.assertEqual(cm.exception.code, 2)
 
 
 class ConfigTests(TempHome):

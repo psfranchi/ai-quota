@@ -19,16 +19,21 @@ self-owned, auditable replacement for third-party usage widgets.
     plus the logged vs unlogged coverage estimate (history + Codex `rate_limits` meter readings).
   - `report.py` — weekly report when a weekly window resets (`reports.jsonl`, append-only, 12 per provider); `last_report` in the snapshot.
   - `render.py` — `status` / `line` / `waybar` / `statusline` / `swiftbar` formats (SwiftBar text escaped via `_sb`).
+  - `advise.py` — `ai-quota advise`: pure verdicts (ok/low/out/unknown) and the engine to send delegated work to (cache only).
+  - `claude_hook.py` — `hook claude-pretool` output (`additionalContext` only, never a permission decision) and the
+    opt-in `~/.claude/settings.json` entry edit (`setup claude-hook --add|--remove`, our entry = exact command).
   - `alerts.py` — port of the extension's `_handleAlerts` for macOS; delivers via `/usr/bin/osascript` argv.
 - `extension/ai-quota@psfranchi.github.io/` — GNOME Shell 45–51 ESM extension. Runs `ai-quota json`, renders it, sends notifications. **Must never read credentials or do network I/O.**
   - `prefs.js` — preferences window (Adw/Gtk4). Only runs `ai-quota config get --json` / `config set` (argv, no shell); the CLI owns validation and writes `config.toml`. **Also must never read credentials or do network I/O.**
 - `macos/ai-quota.5m.sh` — SwiftBar plugin; only runs `~/.local/bin/ai-quota swiftbar`. **No network or credentials.** Keep its `# ai-quota-swiftbar-plugin` marker line (install/uninstall identify it by that).
+- `agent-skill/quota-dispatch/SKILL.md` — user-level agent skill (copied by `install.sh` to `~/.claude/skills/`
+  and `~/.agents/skills/`). Keep its `<!-- ai-quota-skill:` marker line (install/uninstall identify it by that).
 - `bin/ai-quota` — launcher that runs from this checkout (no pip install).
 - `tests/compat/` — podman GNOME 45–51 matrix (`run.sh`, `Containerfile`, `check.sh`, stub CLI + fixtures; version map in `versions.sh`). Local only, not CI.
 
 ## Commands
 - Tests: `python3 -m unittest discover -s tests -v`
-- Run: `./bin/ai-quota [status|json|line|waybar|statusline|doctor|history|breakdown|report|config] [--force]`
+- Run: `./bin/ai-quota [status|json|line|waybar|statusline|doctor|history|breakdown|report|config] [--force]`; `./bin/ai-quota advise [--current claude|codex] [--json]` (cache only, no `--force`)
 - JS syntax check: `cp extension/ai-quota@psfranchi.github.io/extension.js /tmp/x.mjs && node --check /tmp/x.mjs` (same for `prefs.js`)
 - Install for user: `./install.sh` (pinned copy of committed HEAD; `--dev` symlinks the working tree; Wayland needs re-login to load the extension; macOS: skips GNOME, installs the SwiftBar plugin)
 - Extension logs: `journalctl --user -b -o cat /usr/bin/gnome-shell | grep -iE 'ai-quota|JS ERROR'`

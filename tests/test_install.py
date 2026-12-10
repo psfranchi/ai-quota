@@ -3,6 +3,7 @@ gsettings / gnome-extensions, so the real desktop and ~/.local are never touched
 The PATH holds only POSIX tools (no find, realpath, readlink, sort...), which
 shows the scripts also run with macOS's BSD userland."""
 
+import json
 import os
 import re
 import shutil
@@ -72,7 +73,7 @@ class InstallSandboxTests(unittest.TestCase):
         self.repo = base / "repo"
         self.repo.mkdir()
         ignore = shutil.ignore_patterns("__pycache__", "*.pyc")
-        for d in ("bin", "src", "extension", "macos"):
+        for d in ("bin", "src", "extension", "macos", "agent-skill"):
             shutil.copytree(ROOT / d, self.repo / d, ignore=ignore, symlinks=True)
         for f in ("install.sh", "uninstall.sh", ".gitignore"):
             shutil.copy2(ROOT / f, self.repo / f)
@@ -706,6 +707,113 @@ class InstallSandboxTests(unittest.TestCase):
         self.assertIn("brew install --cask swiftbar", r.stderr)
         self.assertTrue(self.bin_link.exists())
         self.assertEqual(self.uninstall().returncode, 0)
+
+    # ---------- agent skill + opt-in Claude Code hook ----------
+
+    def skill_dirs(self):
+        return self.home / ".claude/skills/quota-dispatch", self.home / ".agents/skills/quota-dispatch"
+
+    def test_skill_installed_for_present_agents_and_removed(self):
+        claude_skill, codex_skill = self.skill_dirs()
+        r = self.install()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(claude_skill.parent.exists())  # no ~/.claude: no Claude Code, nothing created
+        self.assertFalse(codex_skill.parent.exists())
+        (self.home / ".claude").mkdir()
+        (self.home / ".codex").mkdir()
+        r = self.install()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        src = (ROOT / "agent-skill/quota-dispatch/SKILL.md").read_bytes()
+        for d in (claude_skill, codex_skill):
+            self.assertEqual((d / "SKILL.md").read_bytes(), src)
+            self.assertEqual(sorted(p.name for p in d.iterdir()), ["SKILL.md"])
+        (claude_skill / "SKILL.md").write_text("---\nname: quota-dispatch\n---\n<!-- ai-quota-skill: old -->\n")
+        r = self.install()  # an older copy of ours is replaced
+        self.assertEqual((claude_skill / "SKILL.md").read_bytes(), src)
+        self.assertFalse((self.home / ".claude/settings.json").exists())  # default never touches it
+        r = self.uninstall()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(claude_skill.exists())
+        self.assertFalse(codex_skill.exists())
+        self.assertTrue(claude_skill.parent.exists())
+
+    def test_foreign_or_symlinked_skill_left_alone(self):
+        claude_skill, codex_skill = self.skill_dirs()
+        claude_skill.mkdir(parents=True)
+        (claude_skill / "SKILL.md").write_text("---\nname: quota-dispatch\n---\nsomeone else's\n")
+        target = Path(self.tmp.name) / "elsewhere"
+        target.mkdir()
+        codex_skill.parent.mkdir(parents=True)
+        codex_skill.symlink_to(target)
+        r = self.install()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("not ours", r.stderr)
+        self.assertIn("is a symlink", r.stderr)
+        self.assertIn("someone else's", (claude_skill / "SKILL.md").read_text())
+        self.assertEqual(list(target.iterdir()), [])
+        r = self.uninstall()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("someone else's", (claude_skill / "SKILL.md").read_text())
+        self.assertTrue(codex_skill.is_symlink())
+
+    def test_claude_hook_opt_in_and_uninstall_removes_only_ours(self):
+        settings = self.home / ".claude/settings.json"
+        settings.parent.mkdir()
+        settings.write_text('{"model": "x", "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": []}]}}')
+        r = self.install("--dev", "--claude-hook")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        data = json.loads(settings.read_text())
+        cmd = f"{self.home}/.local/bin/ai-quota hook claude-pretool"
+        self.assertEqual(data["hooks"]["PreToolUse"][1]["hooks"][0]["command"], cmd)
+        self.assertEqual(data["model"], "x")
+        r = self.uninstall()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(settings.read_text()),
+                         {"model": "x", "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": []}]}})
+        settings.write_text("{broken")
+        r = self.install("--claude-hook")
+        self.assertEqual(r.returncode, 0, r.stderr)  # the rest still installs
+        self.assertIn("not valid JSON", r.stderr)
+        self.assertEqual(settings.read_text(), "{broken")
+        self.assertEqual(self.install("--bogus").returncode, 2)
+
+    def test_skill_dir_with_other_files_reports_kept_not_removed(self):
+        claude_skill, _ = self.skill_dirs()
+        (self.home / ".claude").mkdir()
+        self.assertEqual(self.install().returncode, 0)
+        (claude_skill / "notes.txt").write_text("mine")
+        r = self.uninstall()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse((claude_skill / "SKILL.md").exists())
+        self.assertEqual((claude_skill / "notes.txt").read_text(), "mine")
+        self.assertNotIn(f"Removed agent skill {claude_skill}", r.stdout)
+        self.assertIn(f"kept {claude_skill}", r.stderr)
+
+    def test_uninstall_hook_needs_python_311_not_bare_python3(self):
+        """A python3 older than 3.11 first on PATH (macOS /usr/bin/python3) is never used
+        to run `ai-quota setup`: uninstall warns instead of failing inside it."""
+        settings = self.home / ".claude/settings.json"
+        settings.parent.mkdir()
+        settings.write_text("{}")
+        self.assertEqual(self.install("--dev", "--claude-hook").returncode, 0)
+        hooked = settings.read_text()
+        real = shutil.which("python3")
+        log = Path(self.tmp.name) / "py.log"
+        shim = self.shims / "python3"
+        shim.unlink()
+        # Says it is 3.9 to the version probe and fails like 3.9 would on bin/ai-quota (tomllib);
+        # the path helpers (plain stdlib) still work through the real interpreter.
+        shim.write_text(f"#!{shutil.which('bash')}\n"
+                        f"echo \"$*\" >> '{log}'\n"
+                        "case \"$*\" in *version_info*|*bin/ai-quota\\ setup*) exit 1 ;; esac\n"
+                        f"exec '{real}' \"$@\"\n")
+        shim.chmod(0o755)
+        r = self.uninstall()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("no Python 3.11+ found", r.stderr)
+        self.assertEqual(settings.read_text(), hooked)  # left for the user, with a clear warning
+        self.assertIn("version_info", log.read_text())
+        self.assertNotIn("bin/ai-quota setup", log.read_text())
 
 
 if __name__ == "__main__":

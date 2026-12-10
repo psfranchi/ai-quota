@@ -290,6 +290,15 @@ def line(snap: dict) -> str:
     return " · ".join(_short(p) for p in snap["providers"]) or "AI –"
 
 
+def advise_text(adv: dict) -> str:
+    """One line for `ai-quota advise`, e.g. `prefer codex: claude session 92% low (resets 14:30), codex 46%`."""
+    reason = clean(adv.get("reason") or "")
+    prefer = adv.get("prefer")
+    if prefer is None:
+        return f"no usable quota data: {reason}"
+    return f"{'switch to' if adv.get('switch') else 'prefer'} {clean(prefer)}: {reason}"
+
+
 def waybar(snap: dict) -> str:
     worst = snap.get("worst_pct")
     return json.dumps({
