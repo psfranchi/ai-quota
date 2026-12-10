@@ -16,6 +16,13 @@ from unittest import mock  # noqa: E402
 from ai_quota import __version__, cli  # noqa: E402
 
 METADATA = ROOT / "extension/ai-quota@psfranchi.github.io/metadata.json"
+# First released "## [x]" heading; a Keep-a-Changelog "## [Unreleased]" section may sit above it.
+CHANGELOG_RELEASE_RE = re.compile(r"^## \[(?!Unreleased\])([^\]]+)\]", re.MULTILINE)
+
+
+def top_release(text):
+    m = CHANGELOG_RELEASE_RE.search(text)
+    return m.group(1) if m else None
 
 
 class ReleaseTests(unittest.TestCase):
@@ -23,9 +30,12 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(json.loads(METADATA.read_text())["version-name"], __version__)
 
     def test_changelog_top_entry(self):
-        m = re.search(r"^## \[([^\]]+)\]", (ROOT / "CHANGELOG.md").read_text(), re.MULTILINE)
-        self.assertIsNotNone(m)
-        self.assertEqual(m.group(1), __version__)
+        self.assertEqual(top_release((ROOT / "CHANGELOG.md").read_text()), __version__)
+
+    def test_changelog_skips_unreleased_section(self):
+        text = f"# Changelog\n\n## [Unreleased]\n\n- wip\n\n## [{__version__}] - 2026-01-01\n\n## [0.0.1]\n"
+        self.assertEqual(top_release(text), __version__)
+        self.assertIsNone(top_release("## [Unreleased]\n"))
 
     def test_metadata_has_no_local_paths(self):
         text = METADATA.read_text()
