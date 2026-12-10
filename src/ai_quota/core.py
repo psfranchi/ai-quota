@@ -104,8 +104,9 @@ def _fetch_all(enabled: list[str], cfg: dict) -> list[ProviderResult]:
 
 
 def _restore_stale(res: ProviderResult, prev: dict | None, now) -> ProviderResult | None:
-    """Last good data for a provider whose fetch failed or whose login expired."""
-    if res.status not in ("error", "expired") or not prev or not prev.get("windows"):
+    """Last good data for a provider whose fetch failed or whose login expired
+    (not for one that is not set up: there is no login on this machine any more)."""
+    if res.status not in ("error", "expired") or res.not_set_up or not prev or not prev.get("windows"):
         return None
     if prev.get("status") != "ok" and not prev.get("stale"):
         return None

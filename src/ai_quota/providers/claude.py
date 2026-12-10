@@ -24,6 +24,7 @@ USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
 USAGE_PAGE = "https://claude.ai/settings/usage"
 FALLBACK_CLI_VERSION = "2.1.332"
 LOGIN_HINT = "Run `claude` once to refresh the login, then refresh here."
+SETUP_HINT = "run `claude` once to log in"
 
 VERSION_RE = re.compile(r"\d+\.\d+\.\d+")
 SUFFIX_RE = re.compile(r"[a-z0-9_]{1,32}")
@@ -163,6 +164,9 @@ def fetch(cfg: dict) -> ProviderResult:
     source = credentials_source(cfg)
     try:
         oauth = _read_credentials(source).get("claudeAiOauth")
+    except creds.CredentialMissing as e:
+        result.status, result.error, result.hint, result.not_set_up = "error", str(e), SETUP_HINT, True
+        return result
     except creds.CredentialError as e:
         result.status, result.error = "error", str(e)
         result.hint = KEYCHAIN_HINT if creds.keychain_service(source) is not None else "Log in with `claude`."

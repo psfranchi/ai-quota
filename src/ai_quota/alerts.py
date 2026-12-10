@@ -76,8 +76,8 @@ def check(prev: dict | None, snap: dict, state: dict, now_ms: float, send=None) 
 
     seen = set()
     for p in _list(snap.get("providers")):
-        if not isinstance(p, dict):
-            continue
+        if not isinstance(p, dict) or p.get("not_set_up") is True:
+            continue  # nothing to alert about for a provider that is not set up on this machine
         name = clean(p.get("name", ""))
         r = last_report(p, now_ms)
         if r:

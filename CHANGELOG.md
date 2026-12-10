@@ -4,6 +4,29 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.7.1] - 2026-12-10
+
+### Changed
+- SwiftBar menu contrast: macOS draws menu lines without an action as disabled (grey), so every
+  info line now carries an explicit `color=<light>,<dark>` pair: provider headers and
+  `by project` headings `#1d1d1f,#f5f5f7`, secondary lines (pace, 24h, remind, breakdown rows,
+  hints, extras, "Updated") `#48484a,#d1d1d6`. Window lines take their severity colour as a
+  light/dark pair (normal green `#1f883d,#4ec267`, warning `#b25000,#ffb340`, critical
+  `#d70015,#ff6961`); the title keeps colouring only warning / critical. Menu bars use `▁` for the
+  empty part instead of the faint `░` (the terminal `status` view is unchanged). No ANSI in the
+  SwiftBar output. A `color` parameter that is not `#rrggbb` or a `#light,#dark` pair is dropped.
+
+### Fixed
+- A provider with no login on this machine is "not set up" instead of an error: a missing
+  credentials file, or a missing Keychain item (`security` exit 44: errSecItemNotFound -25300
+  & 0xFF). The snapshot keeps `status: "error"` (schema unchanged; the GNOME extension shows it
+  as before) and adds `"not_set_up": true` only for such a provider. The SwiftBar title,
+  `line`, `statusline` and waybar text leave it out; the SwiftBar menu and `status` show one dim
+  line ("Claude: not set up on this machine (run `claude` once to log in)"); `doctor` says
+  `[not set up]`; no alerts; `advise` rates it `unknown` (never switched to); no last-known data
+  is kept for it. Keychain **Deny**, a timeout or other `security` failures stay an error with
+  the existing hint.
+
 ## [0.7.0] - 2026-12-10
 
 ### Added

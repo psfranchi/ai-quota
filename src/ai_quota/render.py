@@ -226,6 +226,24 @@ def _status_note(p: dict) -> str:
     return "login expired" if p.get("status") == "expired" else "offline"
 
 
+def not_set_up(p: dict) -> bool:
+    """No login for this provider on this machine (credentials file or
+    Keychain item missing): shown as "not set up", never as a failure."""
+    return p.get("not_set_up") is True
+
+
+def setup_text(p: dict) -> str:
+    """'not set up on this machine (run `claude` once to log in)'."""
+    hint = clean(p.get("hint") or "")
+    return "not set up on this machine" + (f" ({hint})" if hint else "")
+
+
+def shown_providers(snap: dict) -> list[dict]:
+    """Providers for the compact title / line / statusline: a provider that is
+    not set up on this machine is left out (the menu / status view says so)."""
+    return [p for p in snap["providers"] if not not_set_up(p)]
+
+
 def pretty(snap: dict, color: bool | None = None) -> str:
     col = use_color() if color is None else color
     lines = []
@@ -235,6 +253,9 @@ def pretty(snap: dict, color: bool | None = None) -> str:
         if p.get("stale"):
             head += _c(f"  ({_status_note(p)}, showing last data)", "unknown", col)
         lines.append(head)
+        if not_set_up(p):
+            lines.extend([f"  {_c(setup_text(p), 'unknown', col)}", ""])
+            continue
         if p["status"] != "ok":
             lines.append(f"  {_c(p['status'].upper(), 'critical', col)}: {clean(p.get('error'))}")
             if p.get("hint"):
@@ -287,7 +308,7 @@ def _short(p: dict) -> str:
 
 
 def line(snap: dict) -> str:
-    return " · ".join(_short(p) for p in snap["providers"]) or "AI –"
+    return " · ".join(_short(p) for p in shown_providers(snap)) or "AI –"
 
 
 def advise_text(adv: dict) -> str:
@@ -316,7 +337,7 @@ def pretty_plain(snap: dict) -> str:
 def statusline(snap: dict) -> str:
     """Compact line for Claude Code's statusLine, with ANSI colours."""
     out = []
-    for p in snap["providers"]:
+    for p in shown_providers(snap):
         name = clean(p["name"])
         if p["status"] != "ok" and not p.get("stale"):
             out.append(_c(f"{name} {'login?' if p['status'] == 'expired' else '?'}", "unknown", True))
@@ -334,7 +355,15 @@ def statusline(snap: dict) -> str:
 # ---------- macOS: SwiftBar menu bar plugin ----------
 
 SPARK = "▁▂▃▄▅▆▇█"
-SWIFTBAR_COLORS = {"warning": "#c88800", "critical": "#e01b24"}
+# SwiftBar `color=<light>,<dark>` pairs. macOS draws menu items without an
+# action as disabled (grey), so every info line gets an explicit colour.
+SB_MAIN = "#1d1d1f,#f5f5f7"    # provider headers, window lines
+SB_SUB = "#48484a,#d1d1d6"     # pace, 24h, remind, breakdown, "Updated"
+SWIFTBAR_COLORS = {"normal": "#1f883d,#4ec267", "warning": "#b25000,#ffb340", "critical": "#d70015,#ff6961"}
+TITLE_SEVERITIES = ("warning", "critical")  # the menu-bar text is coloured only for these
+_SB_COLOR = re.compile(r"#[0-9A-Fa-f]{6}(,#[0-9A-Fa-f]{6})?")
+# The empty part of a SwiftBar bar: `░` is too faint in the menu.
+SB_BAR_EMPTY = "▁"
 # Usage pages and their menu labels are fixed per provider id (like the GNOME
 # extension); URLs and names from the snapshot are never used for them.
 USAGE_PAGES = {
@@ -367,11 +396,12 @@ def _sb_value(v: str) -> str | None:
 
 def _sb_line(text, depth: int = 0, **params) -> str:
     """One SwiftBar line: `--`*depth for submenus, the escaped text, then our
-    own params. `:name:` emoji / SF Symbol shortcodes in the text stay literal."""
+    own params. `:name:` emoji / SF Symbol shortcodes in the text stay literal.
+    A `color` must be `#rrggbb` or a `#light,#dark` pair, else it is left out."""
     params = {**params, "emojize": False, "symbolize": False}
     parts = []
     for k, v in params.items():
-        if v is None:
+        if v is None or (k == "color" and not (isinstance(v, str) and _SB_COLOR.fullmatch(v))):
             continue
         if isinstance(v, bool):
             v = "true" if v else "false"
@@ -387,6 +417,11 @@ def _sb_action(argv: list[str]) -> dict | None:
     params = {"bash": vals[0], "terminal": False}
     params.update({f"param{i}": v for i, v in enumerate(vals[1:], start=1)})
     return params
+
+
+def sb_bar(pct: float, width: int = 12) -> str:
+    """bar() with a more visible empty part, for the SwiftBar menu only."""
+    return bar(pct, width).replace("░", SB_BAR_EMPTY)
 
 
 def _usable(p: dict) -> bool:
@@ -406,7 +441,7 @@ def _spark(pct) -> str:
 def swiftbar_title(snap: dict) -> str:
     """Menu-bar text, following gnome.panel_style like the GNOME top bar."""
     style = (snap.get("settings") or {}).get("panel_style")
-    provs = snap["providers"]
+    provs = shown_providers(snap)
     if style == "compact":
         warn = any(_usable(p) and _warn_of(p) for p in provs)
         unknown = " ?" if any(not _usable(p) for p in provs) else ""
@@ -435,7 +470,7 @@ def summary(snap: dict) -> str:
     """The "Copy summary" text (same as the GNOME menu's)."""
     lines = []
     now_ms = utcnow().timestamp() * 1000
-    for p in snap["providers"]:
+    for p in shown_providers(snap):
         report = last_report(p, now_ms) if (snap.get("settings") or {}).get("weekly_report") is not False else None
         ws = ", ".join(f"{clean(w['label'])} {js_round(w['used_pct'])}%"
                        f" ({no_reset_text(w) or 'resets ' + local_time(w.get('resets_at'))})"
@@ -447,8 +482,8 @@ def summary(snap: dict) -> str:
 
 def swiftbar_failed(reason: str) -> str:
     """A minimal valid plugin output for when the real one can't be built."""
-    return "\n".join([_sb_line("AI ⚠"), "---", _sb_line(f"ai-quota: {reason}"),
-                      _sb_line("Run `ai-quota doctor` in a terminal")])
+    return "\n".join([_sb_line("AI ⚠"), "---", _sb_line(f"ai-quota: {reason}", color=SB_MAIN),
+                      _sb_line("Run `ai-quota doctor` in a terminal", color=SB_SUB)])
 
 
 def _sb_breakdown(p: dict, mono: dict) -> list[str]:
@@ -458,65 +493,74 @@ def _sb_breakdown(p: dict, mono: dict) -> list[str]:
     for w in p["windows"]:
         if not has_breakdown(w):
             continue
-        out.append(_sb_line(breakdown_heading(w), depth=1))
-        out.extend(_sb_line(f"   {row}", depth=1, **mono) for row in _share_rows(project_shares(w.get("top"))))
-        out.extend(_sb_line(f"   {text}", depth=1, size=12) for text in coverage_lines(w.get("coverage")))
-    return [_sb_line("Usage breakdown", size=12)] + out if out else []
+        out.append(_sb_line(breakdown_heading(w), depth=1, color=SB_MAIN))
+        out.extend(_sb_line(f"   {row}", depth=1, color=SB_SUB, **mono)
+                   for row in _share_rows(project_shares(w.get("top"))))
+        out.extend(_sb_line(f"   {text}", depth=1, size=12, color=SB_SUB) for text in coverage_lines(w.get("coverage")))
+    return [_sb_line("Usage breakdown", size=12, color=SB_SUB)] + out if out else []
 
 
 def swiftbar(snap: dict, cli_argv: list[str], config_file: str) -> str:
     """SwiftBar plugin output: the title line, then the dropdown menu.
     `cli_argv` runs this CLI (interpreter + launcher); actions only ever run
     it, or /usr/bin/open with a fixed URL or the config file."""
-    title_color = SWIFTBAR_COLORS.get(snap.get("severity"))
+    sev = snap.get("severity")
+    title_color = SWIFTBAR_COLORS[sev] if sev in TITLE_SEVERITIES else None
     out = [_sb_line(swiftbar_title(snap), color=title_color), "---"]
     mono = {"font": "Menlo", "size": 12}
+    sub = {"size": 12, "color": SB_SUB}
     now_ms = utcnow().timestamp() * 1000
     for p in snap["providers"]:
+        if not_set_up(p):
+            out.extend([_sb_line(f"{clean(p['name'])}: {setup_text(p)}", **sub), "---"])
+            continue
         head = clean(p["name"]) + (f" · {clean(p['plan'])}" if p.get("plan") else "")
-        out.append(_sb_line(head, color=SWIFTBAR_COLORS.get(p.get("severity"))))
+        psev = p.get("severity")
+        out.append(_sb_line(head, color=SWIFTBAR_COLORS[psev] if psev in TITLE_SEVERITIES else SB_MAIN))
         if p.get("stale"):
             out.append(_sb_line(f"({'login expired' if p.get('status') == 'expired' else 'offline'} — last known)",
-                                size=12))
+                                **sub))
         if p.get("status") != "ok":
             out.append(_sb_line(p.get("error") or p.get("status"), color=SWIFTBAR_COLORS["critical"]))
             if p.get("hint"):
-                out.append(_sb_line(p["hint"], size=12))
+                out.append(_sb_line(p["hint"], **sub))
         for w in p["windows"]:
             pct = w["used_pct"]
             reset = no_reset_text(w) or f"resets {local_time(w.get('resets_at'))} · in {countdown(w.get('resets_at'))}"
-            out.append(_sb_line(f"{clean(w['label']):<8} {bar(pct, 12)} {js_round(pct):3d}%  {reset}",
-                                color=SWIFTBAR_COLORS.get(w.get("severity")), **mono))
+            # The whole line takes the severity colour (green when normal): a
+            # menu line has one colour, and ANSI colours can't follow light / dark.
+            out.append(_sb_line(f"{clean(w['label']):<8} {sb_bar(pct, 12)} {js_round(pct):3d}%  {reset}",
+                                color=SWIFTBAR_COLORS.get(w.get("severity"), SB_MAIN), **mono))
             extra = [pace_text(w.get("pace"))]
             if not p.get("stale"):
                 extra.append(remind_text(w.get("remind")))
             if w.get("trend_text"):
                 extra.append(f"24h {w['trend_text']}")
             for text in (x for x in extra if x):
-                out.append(_sb_line(f"   {text}", size=12))
+                out.append(_sb_line(f"   {text}", **sub))
         out.extend(_sb_breakdown(p, mono))
         report = last_report(p, now_ms) if (snap.get("settings") or {}).get("weekly_report") is not False else None
         if report:
             peak = report.get("peak_day")
             busiest = f" · busiest {clean(peak['day'])}" if isinstance(peak, dict) and isinstance(peak.get("day"), str) else ""
-            out.append(_sb_line(f"Last week {js_round(report['final_pct'])}%{busiest}", size=12))
+            out.append(_sb_line(f"Last week {js_round(report['final_pct'])}%{busiest}", **sub))
         ex = p.get("extras") or {}
         if "extra_usage" in ex:
             e = ex["extra_usage"]
             lim = f" / {e['limit']:.2f}" if e.get("limit") is not None else ""
-            out.append(_sb_line(f"Extra usage: {e['used']:.2f}{lim} {clean(e['currency'])}", size=12))
+            out.append(_sb_line(f"Extra usage: {e['used']:.2f}{lim} {clean(e['currency'])}", **sub))
         if "credits" in ex:
             c = ex["credits"]
-            out.append(_sb_line(f"Credits: {'unlimited' if c['unlimited'] else clean(c['balance'])}", size=12))
+            out.append(_sb_line(f"Credits: {'unlimited' if c['unlimited'] else clean(c['balance'])}", **sub))
         if ex.get("reset_credits"):
-            out.append(_sb_line(f"Rate-limit reset credits: {clean(ex['reset_credits'])}", size=12))
+            out.append(_sb_line(f"Rate-limit reset credits: {clean(ex['reset_credits'])}", **sub))
         out.append("---")
     if not snap["providers"]:
-        out.extend([_sb_line("No providers enabled (see ai-quota init-config)."), "---"])
+        out.extend([_sb_line("No providers enabled (see ai-quota init-config).", color=SB_MAIN), "---"])
     gen = parse_iso(snap.get("generated_at"))
     if gen:
         age = max(0, round((utcnow() - gen).total_seconds() / 60))
-        out.append(_sb_line(f"Updated {f'{age} min ago' if age else 'just now'}", size=12))
+        out.append(_sb_line(f"Updated {f'{age} min ago' if age else 'just now'}", **sub))
     actions = [
         ("Refresh now", cli_argv + ["--force", "json"], {"refresh": True}),
         ("Copy summary", cli_argv + ["swiftbar", "--copy"], {}),
@@ -525,7 +569,7 @@ def swiftbar(snap: dict, cli_argv: list[str], config_file: str) -> str:
         params = _sb_action(argv)
         if params:
             out.append(_sb_line(text, **params, **extra))
-    pages = [USAGE_PAGES[p["id"]] for p in snap["providers"] if p.get("id") in USAGE_PAGES]
+    pages = [USAGE_PAGES[p["id"]] for p in snap["providers"] if p.get("id") in USAGE_PAGES and not not_set_up(p)]
     if pages:
         out.append(_sb_line("Open usage page"))
         for label, url in pages:

@@ -25,13 +25,18 @@ class CredentialError(Exception):
     pass
 
 
+class CredentialMissing(CredentialError):
+    """No login on this machine at all (the credentials file or Keychain item
+    does not exist): the provider is "not set up" rather than failing."""
+
+
 def read_json_file(path: Path) -> dict:
     try:
         # O_NOFOLLOW protects against a symlink swapped in by another user;
         # O_NONBLOCK keeps a FIFO planted at this path from hanging the open.
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError:
-        raise CredentialError(f"not logged in ({path} not found)") from None
+        raise CredentialMissing(f"not logged in ({path} not found)") from None
     except OSError as e:
         raise CredentialError(f"cannot open {path}: {e.strerror}") from None
     try:
@@ -59,6 +64,14 @@ SERVICE_RE = re.compile(r"[A-Za-z0-9 ._-]{1,128}")
 # extends its fetch deadline by this much when a provider reads the Keychain.
 KEYCHAIN_TIMEOUT_SECONDS = 60
 KEYCHAIN_DENIED = "Keychain access denied or item missing"
+KEYCHAIN_NOT_FOUND = "Keychain item not found"
+# `security` exits with the low byte of the OSStatus it got. Apple documents
+# errSecItemNotFound = -25300 ("The item cannot be found.", Security framework
+# SecBase.h); -25300 & 0xFF == 44, the exit status of `find-generic-password`
+# for a missing item. A denied prompt is errSecAuthFailed (-25293 -> 51) or
+# errSecUserCanceled (-128 -> 128): those stay KEYCHAIN_DENIED.
+ERR_SEC_ITEM_NOT_FOUND = -25300
+EXIT_ITEM_NOT_FOUND = ERR_SEC_ITEM_NOT_FOUND & 0xFF  # 44
 
 
 def keychain_service(source) -> str | None:
@@ -76,7 +89,8 @@ def read_keychain(service: str) -> dict:
     """Read a JSON credentials item from the macOS login Keychain, read-only.
 
     Errors are generic on purpose: stdout/stderr of `security` are never put
-    in a message, since either could hold (part of) the secret."""
+    in a message, since either could hold (part of) the secret. Only the exit
+    status is looked at: CredentialMissing when the item does not exist."""
     if not valid_service(service):
         raise CredentialError("invalid Keychain service name")
     env = {"PATH": "/usr/bin:/bin", "LANG": "C", "HOME": os.path.expanduser("~")}
@@ -88,6 +102,8 @@ def read_keychain(service: str) -> dict:
         raise CredentialError("Keychain access timed out") from None
     except OSError:
         raise CredentialError(f"cannot run {SECURITY_BIN}") from None
+    if proc.returncode == EXIT_ITEM_NOT_FOUND:
+        raise CredentialMissing(KEYCHAIN_NOT_FOUND)
     if proc.returncode != 0:
         raise CredentialError(KEYCHAIN_DENIED)
     try:

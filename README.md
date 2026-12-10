@@ -123,6 +123,13 @@ waits up to 60 s for your answer; if the very first prompt takes longer, that on
 an error and the next one asks again. Codex uses `~/.codex/auth.json` on macOS as well (Codex's
 keyring storage mode is not supported yet).
 
+**A tool that isn't installed.** When a provider has no login on this machine (no credentials
+file, or no Keychain item: `security` exit 44), it is "not set up" rather than an error: the
+menu bar / `line` / `statusline` / waybar text leave it out, the menu and `ai-quota status` show
+one dim "not set up on this machine" line, `advise` treats it as unknown and no alerts fire for
+it. Choosing **Deny** at the Keychain prompt still shows as an error. The GNOME extension shows
+it as before (`Claude ?`).
+
 ### Upgrading
 ```sh
 git pull && ./install.sh                 # new pinned copy; keeps the 2 previous ones

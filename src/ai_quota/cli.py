@@ -95,9 +95,11 @@ def cmd_doctor(cfg: dict) -> int:
             print(f"      {KEYCHAIN_NOTE}")
             continue
         p = Path(source).expanduser()
-        state = "disabled" if not pc.get("enabled", True) else ("found" if p.exists() else "missing")
+        state = "disabled" if not pc.get("enabled", True) else ("found" if p.exists() else "not set up")
         print(f"  - {mod.NAME:<7} {p}  [{state}]")
-        if pid == "codex" and state == "missing":
+        if state == "not set up" and getattr(mod, "SETUP_HINT", None):
+            print(f"      not logged in on this machine: {mod.SETUP_HINT}")
+        if pid == "codex" and state == "not set up":
             print("      Codex may be set to keep its login in the system keyring"
                   " (cli_auth_credentials_store); that is not supported yet.")
         for prob in creds.permission_problems(p):

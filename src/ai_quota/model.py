@@ -53,9 +53,16 @@ class ProviderResult:
     windows: list[Window] = field(default_factory=list)
     extras: dict = field(default_factory=dict)
     fetched_at: str | None = None
+    # No login on this machine (credentials file / Keychain item missing). The
+    # status stays "error", so older readers (the GNOME extension) show it as
+    # before; the key is only in the snapshot when true.
+    not_set_up: bool = False
 
     def to_dict(self) -> dict:
-        return asdict(self)
+        d = asdict(self)
+        if not d["not_set_up"]:
+            del d["not_set_up"]
+        return d
 
     @property
     def max_pct(self) -> float | None:

@@ -16,6 +16,7 @@ DEFAULT_CREDENTIALS = "~/.codex/auth.json"
 USAGE_URL = "https://chatgpt.com/backend-api/wham/usage"
 USAGE_PAGE = "https://chatgpt.com/codex/settings/usage"
 LOGIN_HINT = "Run `codex` once to refresh the login, then refresh here."
+SETUP_HINT = "run `codex login` once to log in"
 PLAN_RE = re.compile(r"[A-Za-z0-9 _-]{1,32}")
 
 
@@ -113,6 +114,9 @@ def fetch(cfg: dict) -> ProviderResult:
     path = Path(cfg.get("credentials", DEFAULT_CREDENTIALS)).expanduser()
     try:
         auth = creds.read_json_file(path)
+    except creds.CredentialMissing as e:
+        result.status, result.error, result.hint, result.not_set_up = "error", str(e), SETUP_HINT, True
+        return result
     except creds.CredentialError as e:
         result.status, result.error, result.hint = "error", str(e), "Log in with `codex login`."
         return result

@@ -3,7 +3,7 @@
   "name": "AI Quota",
   "description": "Claude and Codex plan usage in the top bar. Thin UI over the local `ai-quota` CLI; this extension never reads credentials itself.",
   "shell-version": ["45", "46", "47", "48", "49", "50", "51"],
-  "version": 9,
-  "version-name": "0.7.0",
+  "version": 10,
+  "version-name": "0.7.1",
   "url": "https://github.com/psfranchi/ai-quota"
 }

@@ -20,9 +20,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _guard  # noqa: E402,F401  (no real Keychain / osascript / network in tests)
 
-from ai_quota import alerts, cli, config, core, creds, http as aic_http, render  # noqa: E402
-from ai_quota.model import iso, utcnow  # noqa: E402
-from ai_quota.providers import claude  # noqa: E402
+from ai_quota import advise, alerts, cli, config, core, creds, http as aic_http, render  # noqa: E402
+from ai_quota.model import ProviderResult, Window, iso, utcnow  # noqa: E402
+from ai_quota.providers import claude, codex  # noqa: E402
 
 COMPAT_FIXTURES = Path(__file__).parent / "compat" / "fixtures"
 SERVICE = "Claude Code-credentials"
@@ -77,6 +77,24 @@ class KeychainTests(unittest.TestCase):
         self.assertIsInstance(err, creds.CredentialError)
         self.assertEqual(str(err), creds.KEYCHAIN_DENIED)
         self.assertIsNone(err.__cause__)
+
+    def test_item_not_found_exit_code(self):
+        # errSecItemNotFound (-25300, Apple SecBase.h) truncated to an exit status.
+        self.assertEqual(creds.EXIT_ITEM_NOT_FOUND, 44)
+        self.assertEqual(creds.ERR_SEC_ITEM_NOT_FOUND & 0xFF, 44)
+        err, _ = self.run_with(done(44, b"FAKESECRET-OUT", b"FAKESECRET-ERR"))
+        self.assertIsInstance(err, creds.CredentialMissing)
+        self.assertEqual(str(err), creds.KEYCHAIN_NOT_FOUND)
+        self.assertIsNone(err.__cause__)
+
+    def test_other_failures_are_denied_not_missing(self):
+        for rc in (1, 51, 128, 36):
+            err, _ = self.run_with(done(rc, b"FAKESECRET"))
+            self.assertIsInstance(err, creds.CredentialError, rc)
+            self.assertNotIsInstance(err, creds.CredentialMissing, rc)
+            self.assertEqual(str(err), creds.KEYCHAIN_DENIED)
+        err, _ = self.run_with(side_effect=subprocess.TimeoutExpired(["x"], 20))
+        self.assertNotIsInstance(err, creds.CredentialMissing)
 
     def test_bad_output_never_echoed(self):
         for out in (b"FAKESECRET not json", b'["FAKESECRET"]'):
@@ -142,6 +160,38 @@ class ClaudeKeychainTests(TempHome):
             res = claude.fetch({"credentials": claude.KEYCHAIN_CREDENTIALS})
         self.assertEqual((res.status, res.error, res.hint), ("error", creds.KEYCHAIN_DENIED, claude.KEYCHAIN_HINT))
         self.assertNotIn("FAKESECRET", json.dumps(res.to_dict()))
+
+    def test_fetch_item_not_found_is_not_set_up(self):
+        with mock.patch.object(creds.subprocess, "run", return_value=done(44, b"FAKESECRET")), \
+                mock.patch.object(aic_http, "get_json", side_effect=AssertionError("no network")):
+            res = claude.fetch({"credentials": claude.KEYCHAIN_CREDENTIALS})
+        self.assertEqual((res.status, res.not_set_up, res.hint), ("error", True, claude.SETUP_HINT))
+        self.assertIs(res.to_dict()["not_set_up"], True)
+        self.assertNotIn("FAKESECRET", json.dumps(res.to_dict()))
+
+    def test_fetch_denied_is_not_not_set_up(self):
+        with mock.patch.object(creds.subprocess, "run", return_value=done(51)), \
+                mock.patch.object(aic_http, "get_json", side_effect=AssertionError("no network")):
+            res = claude.fetch({"credentials": claude.KEYCHAIN_CREDENTIALS})
+        self.assertFalse(res.not_set_up)
+        self.assertNotIn("not_set_up", res.to_dict())
+
+    def test_missing_file_is_not_set_up(self):
+        missing = str(Path(os.environ["HOME"]) / "nope.json")
+        for mod in (claude, codex):
+            with mock.patch.object(sys, "platform", "linux"), \
+                    mock.patch.object(aic_http, "get_json", side_effect=AssertionError("no network")):
+                res = mod.fetch({"credentials": missing})
+            self.assertEqual((res.status, res.not_set_up, res.hint), ("error", True, mod.SETUP_HINT), mod.ID)
+        with self.assertRaises(creds.CredentialMissing):
+            creds.read_json_file(Path(missing))
+
+    def test_unreadable_file_is_an_error_not_missing(self):
+        d = Path(os.environ["HOME"]) / "dir.json"
+        d.mkdir(parents=True)
+        res = codex.fetch({"credentials": str(d)})
+        self.assertEqual(res.status, "error")
+        self.assertFalse(res.not_set_up)
 
     def test_config_validates_keychain_setting(self):
         p = config.path()
@@ -339,6 +389,215 @@ class SwiftBarTests(unittest.TestCase):
         self.assertIn("; last week 64%", text)
 
 
+SB_PAIR = re.compile(r"#[0-9a-f]{6},#[0-9a-f]{6}")
+
+
+def not_set_up_snap(name="normal", pid="claude"):
+    snap = compat_fixture(name)
+    p = next(x for x in snap["providers"] if x["id"] == pid)
+    p.update(status="error", error=creds.KEYCHAIN_NOT_FOUND, hint=claude.SETUP_HINT, not_set_up=True,
+             plan=None, windows=[], extras={}, severity="unknown", stale=False)
+    p.pop("last_report", None)
+    # As core._snapshot: only usable providers count towards worst_pct.
+    usable = [w["used_pct"] for x in snap["providers"] if x["status"] == "ok" or x.get("stale") for w in x["windows"]]
+    snap["worst_pct"] = max(usable) if usable else None
+    return snap
+
+
+class SwiftBarContrastTests(unittest.TestCase):
+    def info_lines(self, lines):
+        """Menu lines without an action (macOS greys those out) and not a submenu parent."""
+        out = []
+        for i, line in enumerate(lines[1:], start=1):
+            if line == "---" or "bash=" in line:
+                continue
+            nxt = lines[i + 1] if i + 1 < len(lines) else ""
+            depth = len(line) - len(line.lstrip("-"))
+            if nxt.startswith("--" * (depth // 2 + 1)) and not nxt.startswith("---"):
+                continue  # parent of a submenu (e.g. "Open usage page")
+            out.append(line)
+        return out
+
+    def test_every_info_line_has_a_light_dark_colour(self):
+        for name in ("normal", "warning", "stale", "error", "coverage"):
+            snap = compat_fixture(name)
+            for p in snap["providers"]:
+                for w in p["windows"]:
+                    w["pace"] = {"status": "high", "projected_pct": 95.0}
+                    w["remind"] = {"unused_pct": 40.0, "hours_left": 3.0}
+            lines = sb_lines(snap)
+            info = self.info_lines(lines)
+            self.assertTrue(info, name)
+            for line in info:
+                params = line.partition(" | ")[2]
+                m = re.search(r"(?:^| )color=(\S+)", params)
+                self.assertIsNotNone(m, line)
+                self.assertRegex(m.group(1), SB_PAIR, line)
+            text = "\n".join(lines)
+            self.assertNotIn("░", text)  # the faint shade is not used in the menu
+
+    def test_colour_values(self):
+        lines = sb_lines(compat_fixture("coverage"))
+        heads = {ln.partition(" | ")[0]: ln.partition(" | ")[2] for ln in lines}
+        self.assertIn(f"color={render.SB_MAIN}", heads["Claude · Pro"])
+        win = next(ln for ln in lines if ln.startswith("5h "))
+        self.assertIn(f"color={render.SWIFTBAR_COLORS['normal']}", win)
+        self.assertIn("█", win)
+        self.assertIn(render.SB_BAR_EMPTY, win)
+        self.assertIn(f"color={render.SB_SUB}", heads["Updated just now"])
+        for v in (render.SB_MAIN, render.SB_SUB, *render.SWIFTBAR_COLORS.values()):
+            self.assertRegex(v, SB_PAIR)
+
+    def test_title_colour_only_for_warning_and_critical(self):
+        snap = compat_fixture("warning")
+        snap["severity"] = "critical"
+        title = sb_lines(snap)[0]
+        self.assertIn(f"color={render.SWIFTBAR_COLORS['critical']}", title)
+        snap["severity"] = "normal"
+        self.assertNotIn("color=", sb_lines(snap)[0])
+
+    def test_colour_param_is_validated(self):
+        for bad in ("red", "#fff", "#12345g", "#123456,", "#123456,#abcdef,#000000", "#123456 bash=/bin/sh",
+                    "#123456\n---", 5):
+            self.assertNotIn("color=", render._sb_line("x", color=bad), bad)
+        self.assertIn("color=#123456,#ABCDEF ", render._sb_line("x", color="#123456,#ABCDEF"))
+        self.assertIn("color=#123456 ", render._sb_line("x", color="#123456"))
+
+    def test_no_ansi_even_from_provider_text(self):
+        snap = compat_fixture("coverage")
+        evil = "\x1b[31mred\x1b]8;;http://x\x07 ansi=true \x9b31m"
+        snap["providers"][0]["name"] = evil
+        snap["providers"][0]["windows"][0]["label"] = evil
+        snap["providers"][0]["windows"][0]["trend_text"] = evil
+        snap["providers"][1]["error"] = evil
+        snap["providers"][1]["status"] = "error"
+        out = render.swiftbar(snap, CLI_ARGV, CONFIG_FILE)
+        self.assertNotIn("\x1b", out)
+        self.assertNotIn("\x9b", out)
+        for line in out.split("\n"):
+            self.assertNotIn("ansi=", line.partition(" | ")[2], line)
+        self.assertNotIn("\x1b", render.swiftbar_title(snap))
+        # The terminal view keeps its own (ANSI) colours, from our codes only.
+        pretty = render.pretty(snap, color=True)
+        self.assertNotIn("\x1b]", pretty)
+        self.assertNotIn("\x1b[31mred", pretty)
+        self.assertIn("░", render.pretty(compat_fixture("normal"), color=False))
+
+
+class NotSetUpTests(unittest.TestCase):
+    def test_title_line_and_statusline_omit_it(self):
+        snap = not_set_up_snap()
+        for style, want in (("percent", "Codex 12%"), ("compact", "AI 12%"), ("bars", "Co ▁▁")):
+            snap["settings"]["panel_style"] = style
+            self.assertEqual(render.swiftbar_title(snap), want, style)
+        self.assertEqual(render.line(snap), "Codex 4%/12%")
+        self.assertNotIn("Claude", render.statusline(snap))
+        self.assertNotIn("Claude", render.summary(snap))
+        both = not_set_up_snap(pid="codex")
+        both["providers"][0] = not_set_up_snap()["providers"][0]
+        self.assertEqual(render.line(both), "AI –")
+        self.assertEqual(render.swiftbar_title(both), "AI –")
+
+    def test_menu_shows_one_dim_line(self):
+        lines = sb_lines(not_set_up_snap())
+        SwiftBarTests().assert_safe(lines)
+        mine = [ln for ln in lines if "Claude" in ln.partition(" | ")[0]]
+        self.assertEqual([ln.partition(" | ")[0] for ln in mine],
+                         ["Claude: not set up on this machine (run `claude` once to log in)"])
+        self.assertIn(f"color={render.SB_SUB}", mine[0])
+        self.assertNotIn(creds.KEYCHAIN_NOT_FOUND, "\n".join(lines))
+        self.assertNotIn("param1=https://claude.ai", "\n".join(lines))
+
+    def test_status_view(self):
+        out = render.pretty(not_set_up_snap(), color=False)
+        self.assertIn("Claude\n  not set up on this machine (run `claude` once to log in)", out)
+        self.assertNotIn("ERROR", out)
+        waybar = json.loads(render.waybar(not_set_up_snap()))
+        self.assertEqual(waybar["text"], "Codex 4%/12%")
+
+    def test_denied_still_shows_as_error(self):
+        snap = not_set_up_snap()
+        p = snap["providers"][0]
+        del p["not_set_up"]
+        p.update(error=creds.KEYCHAIN_DENIED, hint=claude.KEYCHAIN_HINT)
+        self.assertEqual(render.swiftbar_title(snap), "Claude ? · Codex 12%")
+        out = render.swiftbar(snap, CLI_ARGV, CONFIG_FILE)
+        self.assertIn(f"{creds.KEYCHAIN_DENIED} | color={render.SWIFTBAR_COLORS['critical']}", out)
+        self.assertIn(claude.KEYCHAIN_HINT, out)
+        self.assertIn("ERROR", render.pretty(snap, color=False))
+
+    def test_advise_never_switches_to_it(self):
+        snap = not_set_up_snap()
+        cfg = {"general": {"crit_pct": 90}}
+        v = advise.verdicts(snap, cfg)
+        self.assertEqual(v["claude"]["verdict"], "unknown")
+        # Codex nearly out: there is nowhere better to go.
+        codex_p = snap["providers"][1]
+        codex_p["windows"][1]["used_pct"] = 99.0
+        adv = advise.advise(snap, cfg, current="codex")
+        self.assertEqual((adv["prefer"], adv["switch"]), ("codex", False))
+        adv = advise.advise(snap, cfg)
+        self.assertEqual(adv["prefer"], "codex")
+        self.assertNotEqual(advise.advise(snap, cfg, current="claude")["prefer"], "codex")
+
+    def test_no_alerts(self):
+        snap = not_set_up_snap()
+        p = snap["providers"][0]
+        p["windows"] = [{"id": "session", "label": "5h", "used_pct": 99.0, "severity": "critical",
+                         "resets_at": iso(utcnow() + timedelta(hours=1)),
+                         "pace": {"status": "will_run_out", "eta_full": iso(utcnow())}}]
+        p["last_report"] = compat_fixture("coverage")["providers"][0]["last_report"]
+        snap["providers"] = [p]
+        sent = alerts.check(None, snap, {}, utcnow().timestamp() * 1000)
+        self.assertEqual(sent, [])
+
+
+class NotSetUpCollectTests(TempHome):
+    def fake(self, pid, result):
+        return mock.Mock(fetch=lambda _cfg: result(), NAME=pid.title())
+
+    def test_snapshot_key_and_no_stale_restore(self):
+        def good():
+            r = ProviderResult(id="claude", name="Claude", fetched_at=iso(utcnow()))
+            r.windows = [Window(id="session", label="5h", used_pct=10.0,
+                                resets_at=iso(utcnow() + timedelta(hours=2)), window_seconds=18000)]
+            return r
+
+        def missing():
+            return ProviderResult(id="claude", name="Claude", status="error", error="not logged in",
+                                  hint=claude.SETUP_HINT, not_set_up=True)
+
+        def failing():
+            return ProviderResult(id="claude", name="Claude", status="error", error="HTTP 500")
+
+        cfg = config.load()
+        with mock.patch.dict(core.PROVIDERS, {"claude": self.fake("claude", good)}, clear=True):
+            snap = core.collect(cfg, force=True)
+        self.assertNotIn("not_set_up", snap["providers"][0])
+        self.assertEqual(snap["version"], core.SCHEMA_VERSION)
+        with mock.patch.dict(core.PROVIDERS, {"claude": self.fake("claude", missing)}, clear=True):
+            snap = core.collect(cfg, force=True)
+        p = snap["providers"][0]
+        self.assertEqual((p["status"], p["not_set_up"], p["stale"], p["windows"]), ("error", True, False, []))
+        self.assertIs(json.loads(core.dumps(snap))["providers"][0]["not_set_up"], True)
+        # Served again from the cache, it keeps the flag.
+        self.assertIs(core.cached_snapshot(cfg)["providers"][0]["not_set_up"], True)
+        # A plain error still keeps the last good data (unchanged behaviour).
+        with mock.patch.dict(core.PROVIDERS, {"claude": self.fake("claude", good)}, clear=True):
+            core.collect(cfg, force=True)
+        with mock.patch.dict(core.PROVIDERS, {"claude": self.fake("claude", failing)}, clear=True):
+            self.assertTrue(core.collect(cfg, force=True)["providers"][0]["stale"])
+
+    def test_doctor_says_not_set_up(self):
+        out = io.StringIO()
+        with mock.patch.object(sys, "platform", "linux"), contextlib.redirect_stdout(out):
+            cli.cmd_doctor(config.load())
+        text = out.getvalue()
+        self.assertIn("[not set up]", text)
+        self.assertIn(codex.SETUP_HINT, text)
+        self.assertNotIn("[missing]", text.split("Local session logs")[0])
+
+
 class CommandTests(TempHome):
     def run_cli(self, argv, platform):
         out = io.StringIO()
@@ -449,7 +708,7 @@ class CompatFixtureShapeTests(TempHome):
     def test_same_keys(self):
         real = self.real_snapshot()
         # Keys present only when there is data for them.
-        optional_prov, optional_win = {"last_report"}, {"coverage", "top"}
+        optional_prov, optional_win = {"last_report", "not_set_up"}, {"coverage", "top"}
         prov_keys = set(real["providers"][0]) - optional_prov
         win_keys = set(real["providers"][0]["windows"][0]) - optional_win
         for f in sorted(COMPAT_FIXTURES.glob("*.json")):
