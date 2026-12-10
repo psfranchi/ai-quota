@@ -4,6 +4,12 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+- CI: the macOS job (Python 3.11 only) runs only on manual dispatch ("Run workflow"); free macOS
+  runners queued past the timeout and failed every push. Run it before a release.
+
 ## [0.7.1] - 2026-12-10
 
 ### Changed

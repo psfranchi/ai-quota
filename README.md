@@ -68,7 +68,7 @@ your credentials.
 | platform | UI | status |
 |---|---|---|
 | Linux, GNOME Shell 45–51 | top-bar extension + preferences window | verified with `tests/compat/run.sh` before each release (see [Development](#development)) |
-| macOS + [SwiftBar](https://github.com/swiftbar/SwiftBar), Python 3.11+ (Homebrew) | menu bar plugin + notifications | **beta**: built and unit-tested (including a macOS CI job on `macos-14`), not yet verified on a real Mac |
+| macOS + [SwiftBar](https://github.com/swiftbar/SwiftBar), Python 3.11+ (Homebrew) | menu bar plugin + notifications | **beta**: built and unit-tested (including a manually run macOS CI job on `macos-latest`), verified on macOS with SwiftBar |
 | any Linux / macOS terminal | `status`, `line`, `waybar`, `statusline` | unit tests |
 
 All platforms need Python 3.11+, `git`, and Claude Code and/or Codex installed and logged in

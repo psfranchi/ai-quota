@@ -41,12 +41,15 @@ jobs:
 
   # macOS: the CLI, the Keychain / SwiftBar code (subprocess is mocked, no real
   # Keychain) and the installer sandbox tests on the BSD userland.
+  # Runs only on manual dispatch ("Run workflow"): free macOS runners can queue
+  # for a long time and time out. Run it before a release.
   macos:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
     strategy:
       fail-fast: false
       matrix:
-        python-version: ['3.11', '3.13']
+        python-version: ['3.11']
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
