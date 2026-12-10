@@ -278,6 +278,20 @@ class MigrateLegacyTests(unittest.TestCase):
         self.assertTrue(self.old("config").is_dir())
         self.assertEqual(len(paths.migrate_legacy()), 1)  # the guard itself lets temp folders move
 
+    def test_guard_resolves_a_symlinked_real_home(self):
+        # macOS: the temp dir is /var/folders/... but resolves to /private/var/...;
+        # a real home given through the symlink must still count as under the temp dir.
+        real = self.base / "real"
+        (real / "config" / "ai-credits").mkdir(parents=True, mode=0o700)
+        link = self.base / "link"
+        link.symlink_to(real, target_is_directory=True)
+        xdg = {f"XDG_{k.upper()}_HOME": str(real / k) for k in ("config", "cache", "state")}
+        with mock.patch.dict(os.environ, xdg), \
+                mock.patch.object(_guard, "TEMP", real.resolve()), \
+                mock.patch.object(_guard, "REAL_HOME", link / "home"):
+            self.assertEqual(paths.migrate_legacy(), [])
+        self.assertTrue((real / "config" / "ai-credits").is_dir())
+
     def test_guard_never_migrates_under_the_real_home(self):
         # The test guard skips any migration that would touch the real home.
         fake = _guard.REAL_HOME / ".config"

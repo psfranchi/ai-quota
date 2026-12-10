@@ -58,7 +58,9 @@ if not getattr(aic_paths.migrate_legacy, "_aic_guard", False):
     _real_migrate = aic_paths.migrate_legacy
 
     def _guarded_migrate():
-        if REAL_HOME.is_relative_to(TEMP):
+        # Resolved at call time: a patched REAL_HOME may go through a symlink
+        # (macOS /var -> /private/var) while TEMP is already resolved.
+        if Path(REAL_HOME).resolve().is_relative_to(TEMP):
             return []  # refused: temp paths could be the real home
         for old, new in aic_paths.legacy_pairs():
             for p in (old, new):
