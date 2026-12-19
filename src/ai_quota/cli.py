@@ -383,7 +383,7 @@ def cmd_advise(cfg: dict, args) -> int:
     rates every engine unknown. When the cache is missing or stale it starts
     a detached background refresh (claude_hook.maybe_refresh) for next time."""
     snap = core.cached_snapshot(cfg)
-    adv = advise.advise(snap or {}, cfg, current=args.current)
+    adv = advise.advise(snap or {}, cfg, current=args.current, task=args.task)
     print(core.dumps(adv, separators=(",", ":")) if args.json else render.advise_text(adv))
     sys.stdout.flush()
     try:
@@ -549,6 +549,8 @@ def main(argv: list[str] | None = None) -> int:
     adv = sub.add_parser("advise", help="which engine has room for delegated work (cached data only)")
     adv.add_argument("--current", choices=tuple(PROVIDERS), help="the engine asking; stay on it unless it is low")
     adv.add_argument("--json", action="store_true", help="one compact JSON line")
+    adv.add_argument("--task", choices=advise.TASKS, default="other",
+                     help="what the work is; summarize / locate may go to the [local] model (default: other)")
     hk = sub.add_parser("hook", help="Claude Code hook: hint before a subagent spawn (always exits 0)")
     hk.add_argument("name", choices=("claude-pretool",))
     st = sub.add_parser("setup", help="add/remove the opt-in Claude Code hook in ~/.claude/settings.json")

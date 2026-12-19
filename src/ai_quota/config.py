@@ -59,6 +59,15 @@ codex_logs = "~/.codex/sessions"
 # Top-bar style: "percent" (each provider's highest %), "bars" (tiny 5h and
 # weekly bars per provider) or "compact" (only the single worst %).
 panel_style = "percent"
+
+[local]
+# Route cheap read-only tasks (`ai-quota advise --task summarize|locate`) to a
+# local model; see the quota-dispatch skill. Not probed: the caller checks the
+# model answers and falls back to the normal route. Invalid values disable it.
+enabled = false
+provider = "ollama"   # the only value accepted for now
+model = "qwen3.5-9b-32k:latest"
+tasks = ["summarize", "locate"]
 """
 
 DEFAULTS = tomllib.loads(DEFAULT_TOML)
@@ -82,6 +91,11 @@ INT_BOUNDS = {
 
 
 PANEL_STYLES = ("percent", "bars", "compact")
+# [local]: the task kinds a local model may take, and how a model name may look.
+LOCAL_PROVIDERS = ("ollama",)
+LOCAL_TASKS = ("summarize", "locate")
+LOCAL_MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,63}")
+LOCAL_KEYS = ("enabled", "provider", "model", "tasks")
 MAX_NOTIFY_PCTS = 20
 
 # The only settings `ai-quota config set` (and the GNOME preferences window)
@@ -102,6 +116,9 @@ def _warn(msg: str) -> None:
 
 def _valid(section: str, key: str, value):
     """Return the coerced value, or raise ValueError if it is unusable."""
+    if section == "local" and key not in LOCAL_KEYS:
+        # A typo (`modle`, `taks`) would otherwise leave a default the user did not choose.
+        raise ValueError(f"[local] unknown key {key[:40]!r} (keys: {', '.join(LOCAL_KEYS)})")
     if key in INT_BOUNDS:
         lo, hi = INT_BOUNDS[key]
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not lo <= value <= hi:
@@ -132,6 +149,22 @@ def _valid(section: str, key: str, value):
         if not isinstance(value, str) or not os.path.isabs(os.path.expanduser(value)):
             raise ValueError(f"[{section}] {key} must be an absolute path (~ allowed)")
         return value
+    if section == "local":
+        return _valid_local(key, value)
+    return value
+
+
+def _valid_local(key: str, value):
+    if key == "provider" and value not in LOCAL_PROVIDERS:
+        raise ValueError(f"[local] provider must be one of: {', '.join(LOCAL_PROVIDERS)}")
+    if key == "model" and not (isinstance(value, str) and LOCAL_MODEL.fullmatch(value)):
+        raise ValueError("[local] model must be 1-64 letters, digits or ._:/-, starting with a letter or digit")
+    if key == "tasks":
+        if not isinstance(value, list) or not all(isinstance(t, str) and t in LOCAL_TASKS for t in value):
+            raise ValueError(f"[local] tasks must be a list of: {', '.join(LOCAL_TASKS)}")
+        if not value:
+            raise ValueError("[local] tasks must not be empty")
+        return list(dict.fromkeys(value))
     return value
 
 
@@ -141,6 +174,7 @@ def load() -> dict:
     if p.exists():
         with open(p, "rb") as f:
             user = tomllib.load(f)
+        bad_local = False
         for section, values in user.items():
             if not isinstance(values, dict):
                 continue
@@ -150,6 +184,11 @@ def load() -> dict:
                     dest[key] = _valid(section, key, value)
                 except ValueError as e:
                     _warn(str(e))
+                    bad_local = bad_local or section == "local"
+        if bad_local and cfg["local"]["enabled"]:
+            # A default model or task list the user did not choose must not go live.
+            cfg["local"]["enabled"] = False
+            print("ai-quota: config: [local] is disabled until its settings are fixed", file=sys.stderr)
     return cfg
 
 

@@ -20,7 +20,7 @@ self-owned, auditable replacement for third-party usage widgets.
   - `usage_query.py` — `ai-quota usage`: pure per-day / per-session token aggregation of `usage_logs.scan()` (read on demand, nothing stored) + coverage; versioned JSON contract.
   - `report.py` — weekly report when a weekly window resets (`reports.jsonl`, append-only, 12 per provider); `last_report` in the snapshot.
   - `render.py` — `status` / `line` / `waybar` / `statusline` / `swiftbar` formats (SwiftBar text escaped via `_sb`).
-  - `advise.py` — `ai-quota advise`: pure verdicts (ok/low/out/unknown) and the engine to send delegated work to (cache only).
+  - `advise.py` — `ai-quota advise`: pure verdicts (ok/low/out/unknown) and the engine to send delegated work to (cache only), plus the opt-in `[local]` route for summarize / locate.
   - `claude_hook.py` — `hook claude-pretool` output (`additionalContext` only, never a permission decision) and the
     opt-in `~/.claude/settings.json` entry edit (`setup claude-hook --add|--remove`, our entry = exact command).
   - `alerts.py` — port of the extension's `_handleAlerts` for macOS; delivers via `/usr/bin/osascript` argv.
@@ -36,7 +36,7 @@ self-owned, auditable replacement for third-party usage widgets.
 
 ## Commands
 - Tests: `python3 -m unittest discover -s tests -v`
-- Run: `./bin/ai-quota [status|json|line|waybar|statusline|doctor|history|breakdown|report|config] [--force]`; `./bin/ai-quota advise [--current claude|codex] [--json]` (cache only, no `--force`)
+- Run: `./bin/ai-quota [status|json|line|waybar|statusline|doctor|history|breakdown|report|config] [--force]`; `./bin/ai-quota advise [--current claude|codex] [--task summarize|locate|other] [--json]` (cache only, no `--force`; `--task` + `[local]` config = opt-in local route)
 - Usage over time: `./bin/ai-quota usage [--project NAME] [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--by day|session] [--provider claude|codex] [--json]` (local logs read now, no `--force`)
 - JS syntax check: `cp extension/ai-quota@psfranchi.github.io/extension.js /tmp/x.mjs && node --check /tmp/x.mjs` (same for `prefs.js`)
 - Install for user: `./install.sh` (pinned copy of committed HEAD; `--dev` symlinks the working tree; Wayland needs re-login to load the extension; macOS: skips GNOME, installs the SwiftBar plugin)

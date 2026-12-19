@@ -313,12 +313,16 @@ def line(snap: dict) -> str:
 
 
 def advise_text(adv: dict) -> str:
-    """One line for `ai-quota advise`, e.g. `prefer codex: claude session 92% low (resets 14:30), codex 46%`."""
+    """One line for `ai-quota advise`, e.g. `prefer codex: claude session 92% low (resets 14:30), codex 46%`,
+    plus `; local: <model> for <task>` when the task goes to the local model."""
     reason = clean(adv.get("reason") or "")
     prefer = adv.get("prefer")
+    local = ""
+    if adv.get("route") == "local":
+        local = f"; local: {clean((adv.get('local') or {}).get('model') or '?')} for {clean(adv.get('task') or '?')}"
     if prefer is None:
-        return f"no usable quota data: {reason}"
-    return f"{'switch to' if adv.get('switch') else 'prefer'} {clean(prefer)}: {reason}"
+        return f"no usable quota data: {reason}{local}"
+    return f"{'switch to' if adv.get('switch') else 'prefer'} {clean(prefer)}: {reason}{local}"
 
 
 def waybar(snap: dict) -> str:

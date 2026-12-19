@@ -4,6 +4,23 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.9.0] - 2026-12-19
+
+### Added
+- Local route in `ai-quota advise` (opt-in, off by default): `--task summarize|locate|other`
+  (default `other`) and a new `[local]` config section (`enabled`, `provider = "ollama"`, `model`,
+  `tasks`). When enabled and the task is listed, the JSON says `"route": "local"`; otherwise
+  `route` equals `prefer`. The JSON stays `version: 1` with only additive keys (`task`, `route`,
+  `local`); `prefer`, `switch` and the exit code are unchanged. The text output adds
+  `; local: <model> for <task>`. Config only: Ollama is never contacted or probed by ai-quota.
+  Invalid `[local]` values (a model name must start with a letter or digit), unknown keys and an
+  empty `tasks` list disable the route with a warning; `advise` re-checks the provider and model
+  name before putting them in its output.
+- `quota-dispatch` skill: a local step for summarize / locate work (Ollama API or
+  `codex exec --oss --local-provider ollama -s read-only`), with verification rules, a fallback
+  to the normal route, and setup notes (a ≥32k `num_ctx` model variant, an explicit tag). Never
+  for builds, edits, reviews, security work or verification.
+
 ## [0.8.0] - 2026-12-19
 
 ### Added

@@ -933,7 +933,10 @@ class CliTests(TempHome):
         self.assertIn("No window data", out)
 
 
-ADVISE_KEYS = {"version", "generated_at", "age_s", "providers", "current", "prefer", "switch", "reason"}
+# 0.8.0 keys, then the additive local-route keys (still version 1).
+ADVISE_KEYS_V080 = {"version", "generated_at", "age_s", "providers", "current", "prefer", "switch", "reason"}
+ADVISE_KEYS = ADVISE_KEYS_V080 | {"task", "route", "local"}
+LOCAL_ON = {"enabled": True, "provider": "ollama", "model": "qwen3.5-9b-32k:latest", "tasks": ["summarize", "locate"]}
 ADVISE_PROVIDER_KEYS = {"verdict", "headroom_pct", "limit", "resets_at", "pace"}
 
 
@@ -1062,6 +1065,58 @@ class AdviseTests(unittest.TestCase):
         none = advise.advise(snap_of(prov(status="error")), self.cfg, None)
         self.assertEqual(render.advise_text(none), "no usable quota data: claude unknown")
 
+    def test_local_route_matrix(self):
+        snap = snap_of(prov(windows=[win(used_pct=92.0)]), cx(windows=[win(used_pct=46.0)]))
+        for enabled in (False, True):
+            cfg = {**self.cfg, "local": {**LOCAL_ON, "enabled": enabled}}
+            for task in advise.TASKS:
+                adv = advise.advise(snap, cfg, "claude", task=task)
+                local = enabled and task != "other"
+                self.assertEqual(adv["task"], task)
+                self.assertEqual(adv["route"], "local" if local else "codex", (enabled, task))
+                self.assertEqual((adv["prefer"], adv["switch"]), ("codex", True), (enabled, task))
+                self.assertEqual(adv["local"], LOCAL_ON if enabled else {"enabled": False})
+        # Only the listed tasks go local.
+        cfg = {**self.cfg, "local": {**LOCAL_ON, "tasks": ["summarize"]}}
+        self.assertEqual(advise.advise(snap, cfg, "claude", task="locate")["route"], "codex")
+        self.assertEqual(advise.advise(snap, cfg, "claude", task="summarize")["route"], "local")
+        # An unknown task is "other"; no usable engine still routes a local task locally.
+        self.assertEqual(advise.advise(snap, cfg, "claude", task="build")["task"], "other")
+        none = advise.advise(snap_of(prov(status="error")), cfg, None, task="summarize")
+        self.assertEqual((none["prefer"], none["route"]), (None, "local"))
+
+    def test_local_route_keeps_old_keys_and_values(self):
+        snap = snap_of(prov(windows=[win(used_pct=92.0)]), cx(windows=[win(used_pct=46.0)]))
+        old = advise.advise(snap, self.cfg, "claude")
+        new = advise.advise(snap, {**self.cfg, "local": LOCAL_ON}, "claude", task="locate")
+        self.assertEqual(set(old), ADVISE_KEYS)
+        self.assertEqual((old["task"], old["route"], old["local"]), ("other", "codex", {"enabled": False}))
+        self.assertEqual({k: old[k] for k in ADVISE_KEYS_V080 - {"age_s"}},
+                         {k: new[k] for k in ADVISE_KEYS_V080 - {"age_s"}})
+
+    def test_local_settings_checked_again(self):
+        # A cfg dict built directly (not via config.load) is re-checked: unknown tasks are dropped,
+        # and a bad model, provider or empty task list disables the route.
+        cfg = {**self.cfg, "local": {**LOCAL_ON, "tasks": ["locate", "rm -rf"]}}
+        local = advise.advise(snap_of(prov(windows=[win()])), cfg, None, task="locate")["local"]
+        self.assertEqual(local["tasks"], ["locate"])
+        for bad in ({**LOCAL_ON, "enabled": "yes"}, {**LOCAL_ON, "model": 5}, {**LOCAL_ON, "tasks": "locate"}, "x",
+                    {**LOCAL_ON, "model": "m\x1b[2J"}, {**LOCAL_ON, "model": "m" * 65}, {**LOCAL_ON, "model": "-c"},
+                    {**LOCAL_ON, "model": "--full-auto"}, {**LOCAL_ON, "model": ""}, {**LOCAL_ON, "provider": "openai"},
+                    {**LOCAL_ON, "provider": None}, {**LOCAL_ON, "tasks": []}, {**LOCAL_ON, "tasks": ["rm -rf"]}):
+            adv = advise.advise(snap_of(prov(windows=[win()])), {**self.cfg, "local": bad}, None, task="locate")
+            self.assertEqual((adv["local"], adv["route"]), ({"enabled": False}, "claude"), bad)
+
+    def test_local_text(self):
+        snap = snap_of(prov(windows=[win(used_pct=10.0)]), cx(windows=[win(used_pct=46.0)]))
+        cfg = {**self.cfg, "local": LOCAL_ON}
+        self.assertEqual(render.advise_text(advise.advise(snap, cfg, "claude", task="summarize")),
+                         "prefer claude: claude 10%, codex 46%; local: qwen3.5-9b-32k:latest for summarize")
+        self.assertEqual(render.advise_text(advise.advise(snap, cfg, "claude")), "prefer claude: claude 10%, codex 46%")
+        none = advise.advise(snap_of(prov(status="error")), cfg, None, task="locate")
+        self.assertEqual(render.advise_text(none),
+                         "no usable quota data: claude unknown; local: qwen3.5-9b-32k:latest for locate")
+
 
 class AdviseCliTests(TempHome):
     """`ai-quota advise` is cache only: never a lock wait or a fetch; a stale cache only
@@ -1098,6 +1153,25 @@ class AdviseCliTests(TempHome):
         rc, out = self.run_advise(["advise", "--json"])
         self.assertEqual(rc, 1)
         self.assertIsNone(json.loads(out)["prefer"])
+
+    def test_advise_task_flag(self):
+        self.write_snap(snap_of(prov(windows=[win(used_pct=92.0)]), cx(windows=[win(used_pct=46.0)])))
+        rc, out = self.run_advise(["advise", "--json", "--current", "claude", "--task", "locate"])
+        adv = json.loads(out)
+        self.assertEqual((rc, adv["task"], adv["route"], adv["local"]), (0, "locate", "codex", {"enabled": False}))
+        paths.ensure_private_dir(paths.config_dir())
+        config.path().write_text('[local]\nenabled = true\n')
+        rc, out = self.run_advise(["advise", "--json", "--current", "claude", "--task", "summarize"])
+        adv = json.loads(out)
+        self.assertEqual((rc, adv["route"], adv["prefer"], adv["switch"]), (0, "local", "codex", True))
+        self.assertEqual(adv["local"]["model"], "qwen3.5-9b-32k:latest")
+        rc, out = self.run_advise(["advise", "--json", "--current", "claude"])
+        self.assertEqual((json.loads(out)["task"], json.loads(out)["route"]), ("other", "codex"))
+        rc, out = self.run_advise(["advise", "--task", "locate"])
+        self.assertTrue(out.rstrip().endswith("; local: qwen3.5-9b-32k:latest for locate"))
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as cm:
+            cli.main(["advise", "--task", "build"])
+        self.assertEqual(cm.exception.code, 2)
 
     def test_stale_cache_never_fetches_and_starts_refresh(self):
         self.write_snap(snap_of(prov(windows=[win(used_pct=92.0)]), cx(windows=[win(used_pct=46.0)]),
@@ -1551,6 +1625,54 @@ class NewConfigTests(TempHome):
         self.assertEqual({k: cfg["general"][k] for k in ("remind_hours", "remind_max_used_pct", "remind_unused")},
                          {"remind_hours": 12, "remind_max_used_pct": 50, "remind_unused": True})
         self.assertEqual(cfg["breakdown"], config.DEFAULTS["breakdown"])
+
+    def test_local_defaults_off_and_not_editable(self):
+        cfg = config.load()
+        self.assertEqual(cfg["local"], {"enabled": False, "provider": "ollama", "model": "qwen3.5-9b-32k:latest",
+                                        "tasks": ["summarize", "locate"]})
+        self.assertNotIn("local", config.EDITABLE)
+        with self.assertRaises(ValueError):
+            config.parse_value("local.enabled", "true")
+
+    def test_local_valid_values(self):
+        paths.ensure_private_dir(paths.config_dir())
+        config.path().write_text('[local]\nenabled = true\nmodel = "llama3.1:8b"\ntasks = ["locate", "locate"]\n')
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            cfg = config.load()
+        self.assertEqual(cfg["local"], {"enabled": True, "provider": "ollama", "model": "llama3.1:8b",
+                                        "tasks": ["locate"]})
+        self.assertEqual(err.getvalue(), "")
+
+    def test_local_bad_values_disable_it(self):
+        paths.ensure_private_dir(paths.config_dir())
+        for bad in ('provider = "openai"', 'model = "x y"', 'model = "a\\nb"', f'model = "{"m" * 65}"', "model = 3",
+                    'model = "-c"', 'model = "--full-auto"', 'model = ".hidden"', 'model = ""',
+                    'tasks = ["summarize", "review"]', 'tasks = "locate"', "tasks = [1]", "tasks = []",
+                    'taks = ["locate"]', 'modle = "llama3.1:8b"', 'credentials = "/tmp/x"'):
+            config.path().write_text(f"[local]\nenabled = true\n{bad}\n")
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                cfg = config.load()
+            self.assertIs(cfg["local"]["enabled"], False, bad)
+            self.assertIn("[local]", err.getvalue(), bad)
+            self.assertIn("disabled", err.getvalue(), bad)
+        config.path().write_text('[local]\nenabled = "yes"\n')
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertIs(config.load()["local"]["enabled"], False)
+
+    def test_local_unknown_key_and_empty_tasks_warn_when_off(self):
+        # With enabled = false they still warn (and are not stored), but there is nothing to disable.
+        paths.ensure_private_dir(paths.config_dir())
+        for bad, msg in (('modle = "llama3.1:8b"', "unknown key 'modle'"), ("tasks = []", "must not be empty")):
+            config.path().write_text(f"[local]\n{bad}\n")
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                cfg = config.load()
+            self.assertIn(msg, err.getvalue(), bad)
+            self.assertNotIn("modle", cfg["local"])
+            self.assertEqual(cfg["local"]["tasks"], ["summarize", "locate"])
+            self.assertIs(cfg["local"]["enabled"], False)
 
     def test_remind_in_snapshot(self):
         reset = iso(utcnow() + timedelta(hours=6))

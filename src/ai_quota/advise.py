@@ -2,13 +2,15 @@
 
 Pure functions over a snapshot (core.collect output); no I/O. The output
 holds only provider ids, verdicts, percentages, window ids, reset times and
-pace statuses: no emails, account ids or tokens.
+pace statuses, plus the task kind and the [local] model settings from the
+config: no emails, account ids or tokens.
 """
 
 from __future__ import annotations
 
 from datetime import datetime
 
+from .config import LOCAL_MODEL, LOCAL_PROVIDERS, LOCAL_TASKS
 from .model import parse_iso, utcnow
 from .render import clean, local_time
 
@@ -20,6 +22,8 @@ RANK = {"ok": 3, "low": 2, "out": 1, "unknown": 0}
 # (Claude weekly_opus / weekly_sonnet) and Codex review_* windows limit only
 # part of the work, so they never drive the verdict, the headroom or the limit.
 MAIN_WINDOWS = ("session", "weekly")
+# `--task`: what the delegated work is. Only LOCAL_TASKS may go to a local model.
+TASKS = (*LOCAL_TASKS, "other")
 
 
 def snapshot_age(snap: dict, now: datetime) -> int | None:
@@ -108,11 +112,32 @@ def _part(pid: str, v: dict) -> str:
     return f"{pid} {v['limit'] or '?'} {used} {v['verdict']}{resets}"
 
 
-def advise(snap: dict, cfg: dict, current: str | None = None, now: datetime | None = None) -> dict:
-    """The `advise --json` object (version 1)."""
+def local_settings(cfg: dict) -> dict:
+    """The `local` field: {"enabled": false}, or the [local] provider, model and
+    tasks. config.load validates them; they are checked again here (a cfg built
+    elsewhere must not put an unchecked model name into the output)."""
+    lc = cfg.get("local")
+    if not isinstance(lc, dict) or lc.get("enabled") is not True or lc.get("provider") not in LOCAL_PROVIDERS \
+            or not isinstance(lc.get("model"), str) or not LOCAL_MODEL.fullmatch(lc["model"]) \
+            or not isinstance(lc.get("tasks"), list):
+        return {"enabled": False}
+    tasks = [t for t in lc["tasks"] if t in LOCAL_TASKS]
+    if not tasks:
+        return {"enabled": False}
+    return {"enabled": True, "provider": lc["provider"], "model": lc["model"], "tasks": tasks}
+
+
+def advise(snap: dict, cfg: dict, current: str | None = None, now: datetime | None = None,
+           task: str = "other") -> dict:
+    """The `advise --json` object (version 1). `task`, `route` and `local` were
+    added later; `route` is "local" when [local] is enabled and lists `task`,
+    else the same as `prefer`. The local route never changes prefer / switch."""
     now = now or utcnow()
     provs = verdicts(snap, cfg, now)
     prefer, switch = choose(provs, current)
+    task = task if task in TASKS else "other"
+    local = local_settings(cfg)
+    route = "local" if local["enabled"] and task in local["tasks"] else prefer
     reason = ", ".join(_part(pid, v) for pid, v in provs.items()) or "no providers"
     age = snapshot_age(snap, now)
     gen = snap.get("generated_at")
@@ -125,4 +150,7 @@ def advise(snap: dict, cfg: dict, current: str | None = None, now: datetime | No
         "prefer": prefer,
         "switch": switch,
         "reason": reason,
+        "task": task,
+        "route": route,
+        "local": local,
     }

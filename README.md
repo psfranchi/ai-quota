@@ -247,6 +247,19 @@ sandbox), and `--force` is refused. When the cache is missing or older than `min
 it starts a detached background refresh (the same one as the hook below) for the next call.
 Exit 1 when no provider is usable or the best one is `out` (`prefer` is `null`).
 
+**Local route (opt-in).** `--task summarize|locate|other` (default `other`) says what the
+delegated work is. With `[local] enabled = true` in `config.toml`, a task listed in
+`[local] tasks` gets `"route": "local"`, meaning a local model (Ollama, `[local] model`) may take
+it; otherwise `route` equals `prefer`. The JSON stays `version: 1` and only gains `task`, `route`
+and `local` (`{"enabled": false}`, or `enabled`, `provider`, `model` and `tasks`); `prefer`,
+`switch` and the exit code never depend on it, so `route` can be `"local"` even when the exit
+code is 1 (no usable provider, `prefer` is `null`). The plain output adds
+`; local: <model> for <task>`. ai-quota does not contact or probe Ollama: the caller checks that
+the model answers and falls back to `prefer` if it doesn't. Local models are only fit for
+summarizing text, logs or JSON and for locating code (verify every hit before acting), never for
+builds, edits, reviews, security work or verification. Invalid `[local]` values, unknown keys and
+an empty `tasks` list disable it (with a warning on stderr).
+
 If you use [agentic_base](https://github.com/psfranchi/agentic_base), you can set it as the
 dispatch advisor in `.agents/config.json`:
 `{"dispatch": {"advisor": ["ai-quota", "advise", "--json"]}}`. Use the bare command name (looked
@@ -263,6 +276,11 @@ work the agent runs `ai-quota advise --json --current <itself>`; when `switch` i
   `herdr agent start --kind …` inside herdr) and the agent says so in one line;
 - **build / write work** (`codex exec -s workspace-write`, `claude -p --permission-mode acceptEdits`)
   moves only after the agent asks you and you say yes.
+
+With the local route on, it also passes `--task summarize` / `--task locate` for that kind of
+read-only work and, when `route` is `"local"`, sends it to the local model (the Ollama API on
+localhost to summarize; `codex exec --oss --local-provider ollama -m <model> -s read-only -` to
+locate), treats the answer as unverified, and falls back to the normal route if the call fails.
 
 The brief goes on stdin (never as an argument) and carries a standing "do not read credential
 files" line. Only delegated work moves; the agent never switches its own engine. Without
@@ -353,6 +371,7 @@ writes the defaults). Main keys and their defaults:
 | `claude.credentials` / `codex.credentials` | `~/.claude/.credentials.json` / `~/.codex/auth.json` | login files (`keychain:<service>` for Claude on macOS) |
 | `breakdown.enabled` | `true` | read local session logs for the usage breakdown |
 | `gnome.panel_style` | `percent` | `percent` (each provider's highest %), `bars` (tiny 5h and weekly bars) or `compact` (only the worst %) |
+| `local.enabled` / `provider` / `model` / `tasks` | `false` / `ollama` / `qwen3.5-9b-32k:latest` / `["summarize", "locate"]` | `advise --task` local route (see [Agent routing](#agent-routing)); hand-edit only |
 
 **Preferences window.** GNOME Extensions app → **AI Quota** → ⚙ offers the panel style and
 refresh interval, the alert settings (thresholds, pace alerts, the unused-quota reminder, the
