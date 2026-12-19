@@ -155,14 +155,15 @@ def project_shares(top) -> list[tuple[str, int | None]]:
 def coverage_lines(coverage, short: bool = False) -> list[str]:
     """The part of the window not in this computer's logs, each from
     SHOW_UNLOGGED_PCT %: '~41% not from this computer (web, cloud or another
-    machine)', '~10% unknown (computer was off or not tracking)'. `short`
-    drops the explanations."""
+    machine)', "~10% can't split (no readings at the time; this computer or
+    elsewhere)". `short` drops the explanations."""
     out = []
     u, x = _pct(coverage, "unlogged_pct"), _pct(coverage, "unattributed_pct")
     if u is not None and u >= SHOW_UNLOGGED_PCT:
         out.append(f"~{js_round(u)}% not from this computer" + ("" if short else " (web, cloud or another machine)"))
     if x is not None and x >= SHOW_UNLOGGED_PCT:
-        out.append(f"~{js_round(x)}% unknown" + ("" if short else " (computer was off or not tracking)"))
+        out.append(f"~{js_round(x)}% can't split"
+                   + ("" if short else " (no readings at the time; this computer or elsewhere)"))
     return out
 
 

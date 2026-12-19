@@ -493,10 +493,10 @@ class CoverageTests(unittest.TestCase):
         self.assertEqual(render.top_text(top, cov(60.0, 35.0)), "by project: a 100% — ~35% not from this computer")
         self.assertEqual(render.top_text(top, cov(60.0, 4.9)), "by project: a 100%")
         self.assertEqual(render.top_text(None, cov(0.0, 40.0, 10.0)),
-                         "~40% not from this computer · ~10% unknown")
+                         "~40% not from this computer · ~10% can't split")
         self.assertEqual(render.coverage_lines(cov(0.0, 40.0, 10.0)),
                          ["~40% not from this computer (web, cloud or another machine)",
-                          "~10% unknown (computer was off or not tracking)"])
+                          "~10% can't split (no readings at the time; this computer or elsewhere)"])
         self.assertEqual(render.top_text(None, None), "")
 
 

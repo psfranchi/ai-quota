@@ -162,7 +162,7 @@ function coverageLines(coverage) {
     if (typeof cov.unlogged_pct === 'number' && cov.unlogged_pct >= SHOW_UNLOGGED_PCT)
         out.push(`~${Math.round(cov.unlogged_pct)}% not from this computer (web, cloud or another machine)`);
     if (typeof cov.unattributed_pct === 'number' && cov.unattributed_pct >= SHOW_UNLOGGED_PCT)
-        out.push(`~${Math.round(cov.unattributed_pct)}% unknown (computer was off or not tracking)`);
+        out.push(`~${Math.round(cov.unattributed_pct)}% can't split (no readings at the time; this computer or elsewhere)`);
     return out;
 }
 

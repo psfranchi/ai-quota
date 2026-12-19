@@ -239,7 +239,7 @@ def cmd_breakdown(cfg: dict, args) -> int:
                     print(f"  {name[:28]:<28} {render.clean(r['family'] or '')[:14]:<14}"
                           f" {r['share_pct']:5.0f}% {est:>7}")
             for key, label, always in (("unlogged_pct", "not from this computer (web, cloud or another machine)", True),
-                                       ("unattributed_pct", "unknown (computer was off or not tracking)", False)):
+                                       ("unattributed_pct", "can't split (no readings at the time)", False)):
                 v = render._pct(cov, key)
                 if v is not None and (always or v > 0):
                     print(f"  {label:<54} {'~' + format(v, '.0f') + '%':>7}")

@@ -322,6 +322,26 @@ class HistoryTests(TempHome):
         rows = [dict(r, r=reset) for r in rows]
         self.assertEqual(history.trend_text(rows, "claude", "session", reset, 18000), "+12% since reset")
 
+    def test_trend_since_first_reading_when_it_is_long_after_reset(self):
+        # Computer off: the window started 4h ago, the first reading here is 3h later.
+        rows = self.rows((60, 10), (5, 14))
+        reset = iso(round_minute(utcnow() + timedelta(hours=1)))
+        rows = [dict(r, r=reset) for r in rows]
+        first = history.series(rows, "claude", "session", 24)[0][0].astimezone().strftime('%H:%M')
+        self.assertEqual(history.trend_text(rows, "claude", "session", reset, 18000), f"+4% since {first}")
+        flat = [dict(r, r=reset) for r in self.rows((60, 10), (5, 10))]
+        self.assertEqual(history.trend_text(flat, "claude", "session", reset, 18000), f"no change since {first}")
+        # Same with a reset seen in the history (previous instance read here earlier).
+        seen = self.rows((6 * 60, 80), reset="2030-01-01T00:00:00+00:00") + rows
+        self.assertEqual(history.trend_text(seen, "claude", "session", reset, 18000), f"+4% since {first}")
+
+    def test_trend_since_reset_when_first_reading_near_reset(self):
+        reset = iso(round_minute(utcnow() + timedelta(hours=3)))  # started 2h ago
+        rows = [dict(r, r=reset) for r in self.rows((100, 1), (5, 6))]  # first 20 min after start
+        self.assertEqual(history.trend_text(rows, "claude", "session", reset, 18000), "+5% since reset")
+        flat = [dict(r, r=reset) for r in self.rows((100, 1), (5, 1))]
+        self.assertEqual(history.trend_text(flat, "claude", "session", reset, 18000), "no change")
+
     def test_trend_in_24h_with_full_history(self):
         reset = iso(round_minute(utcnow() + timedelta(days=3)))  # weekly instance began 4 days ago
         rows = self.rows((int(23.75 * 60), 10), (12 * 60, 15), (5, 22), reset=reset)
@@ -349,7 +369,8 @@ class HistoryTests(TempHome):
 
 class TrendSnapshotTests(TempHome):
     def test_collect_adds_trend_text(self):
-        reset = iso(round_minute(utcnow() + timedelta(hours=2)))  # fixed: no minute-boundary flake
+        # Fixed (no minute-boundary flake); the window started ~10 min ago, so "since reset".
+        reset = iso(round_minute(utcnow() + timedelta(hours=4, minutes=50)))
 
         def provider(pct):
             def fetch(_cfg):

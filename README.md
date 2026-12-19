@@ -24,7 +24,7 @@ your credentials.
     notes     25%
     other     13%
   ~35% not from this computer (web, cloud or another machine)
-  ~10% unknown (computer was off or not tracking)
+  ~10% can't split (no readings at the time; this computer or elsewhere)
   ```
   The project shares add up to 100%; `ai-quota breakdown` prints a fuller table. They are shares
   of the usage logged by Claude Code / Codex *on this machine* (claude.ai, the desktop apps and

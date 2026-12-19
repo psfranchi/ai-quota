@@ -11,6 +11,10 @@ from . import paths
 from .model import ProviderResult, iso, parse_iso, round_minute, utcnow
 
 SPARK = "▁▂▃▄▅▆▇█"
+# A first reading later than this after the window start does not show the
+# whole window: same value as usage_logs.BRACKET_GAP_MINUTES (not imported,
+# usage_logs imports this module).
+LATE_FIRST_READING_MINUTES = 30
 
 
 def _file():
@@ -122,7 +126,9 @@ def recent_rate(rows: list[dict], provider: str, window: str, resets_at: str | N
 def trend_text(rows: list[dict], provider: str, window: str, resets_at: str | None,
                window_seconds: int | None = None, hours: float = 24) -> str | None:
     """Readable change over the last `hours`, within the current window instance:
-    "+5% since reset", "+12% in 24h", "+3% since 14:05" or "no change"."""
+    "+5% since reset", "+12% in 24h", "+3% since 14:05" or "no change".
+    When this instance's first reading is well after its start (computer off,
+    used elsewhere), "since HH:MM" of that reading, never "since reset"."""
     now = utcnow()
     since = now - timedelta(hours=hours)
     allpts = series(rows, provider, window, hours)
@@ -135,11 +141,15 @@ def trend_text(rows: list[dict], provider: str, window: str, resets_at: str | No
     started_recently = bool(reset and window_seconds
                             and reset - timedelta(seconds=window_seconds) >= since)
     reset_seen = any(not _same_reset(p[2], resets_at) for p in allpts if p[0] < pts[0][0])
+    first_at = pts[0][0].astimezone().strftime('%H:%M')
     if started_recently or reset_seen:
+        start = reset - timedelta(seconds=window_seconds) if reset and window_seconds else None
+        if start and pts[0][0] - start > timedelta(minutes=LATE_FIRST_READING_MINUTES):
+            return f"{change} since {first_at}"
         return change if delta == 0 else f"{change} since reset"
     if now - pts[0][0] >= timedelta(hours=hours - 0.5):
         return change if delta == 0 else f"{change} in {hours:g}h"
-    return change if delta == 0 else f"{change} since {pts[0][0].astimezone().strftime('%H:%M')}"
+    return change if delta == 0 else f"{change} since {first_at}"
 
 
 def sparkline(rows: list[dict], provider: str, window: str, hours: float = 24, buckets: int = 24) -> str:

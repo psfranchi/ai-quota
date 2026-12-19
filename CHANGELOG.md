@@ -9,12 +9,19 @@ All notable changes to this project are documented here. The format follows
 ### Changed
 - CI: the macOS job (Python 3.11 only) runs only on manual dispatch ("Run workflow"); free macOS
   runners queued past the timeout and failed every push. Run it before a release.
+- Breakdown: the part of a window that can't be split between this computer and elsewhere (a rise
+  between two readings far apart) now reads `~10% can't split (no readings at the time; this
+  computer or elsewhere)` (`can't split` short, `can't split (no readings at the time)` in
+  `ai-quota breakdown`), instead of `unknown (computer was off or not tracking)`.
 
 ### Fixed
 - `doctor`: a credentials path that is a dangling (or looping) symlink shows `[broken link]`
   instead of `[not set up]`, and a path that cannot be checked shows `[unreadable]`; decided from
   `lstat` only, the file is never opened. The Keychain denied error now reads "Keychain access
   denied" (a missing item has been "not set up" since 0.7.1).
+- 24h trend: when the first reading of a window is more than 30 minutes after the window started
+  (computer off, used elsewhere), it reads `+4% since 13:28` / `no change since 13:28` instead of
+  `since reset` / `no change`.
 
 ## [0.7.1] - 2026-12-10
 

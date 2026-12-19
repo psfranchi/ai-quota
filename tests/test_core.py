@@ -232,7 +232,7 @@ class BreakdownRenderTests(unittest.TestCase):
             "               beta    33%",
             "               other   33%",
             "             ~41% not from this computer (web, cloud or another machine)",
-            "             ~10% unknown (computer was off or not tracking)"])
+            "             ~10% can't split (no readings at the time; this computer or elsewhere)"])
         self.assertNotIn("of logged use", "\n".join(out))
         # Coverage only: its own heading.
         out = render.pretty(_snap(_win(coverage=self.COV)), color=False).splitlines()
@@ -242,7 +242,7 @@ class BreakdownRenderTests(unittest.TestCase):
         small = {"logged_pct": 20.0, "unlogged_pct": 4.9, "unattributed_pct": 1.0}
         out = render.pretty(_snap(_win(top=self.TOP, coverage=small)), color=False)
         self.assertNotIn("not from this computer", out)
-        self.assertNotIn("unknown", out)
+        self.assertNotIn("can't split", out)
 
     def test_swiftbar_breakdown_submenu(self):
         snap = _snap(_win("5h", coverage=self.COV), _win("7d", top=self.TOP), _win("opus", top=[]))
@@ -252,7 +252,7 @@ class BreakdownRenderTests(unittest.TestCase):
         self.assertEqual(lines[i + 1:i + 8], [
             "--5h — usage source",
             "--   ~41% not from this computer (web, cloud or another machine)",
-            "--   ~10% unknown (computer was off or not tracking)",
+            "--   ~10% can't split (no readings at the time; this computer or elsewhere)",
             "--7d — by project (this computer)",
             "--   alpha   34%",
             "--   beta    33%",
