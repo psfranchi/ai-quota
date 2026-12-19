@@ -4,14 +4,16 @@ import argparse
 import errno
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
 import sys
 import urllib.parse
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from . import __version__, advise, alerts, claude_hook, config, core, creds, history, http, paths, render, report, usage_logs
+from . import __version__, advise, alerts, claude_hook, config, core, creds, history, http, paths, render, report, usage_logs, usage_query
 from .model import iso, utcnow
 from .providers import PROVIDERS
 
@@ -137,6 +139,7 @@ def cmd_doctor(cfg: dict) -> int:
         p = Path(bcfg.get(f"{src}_logs") or usage_logs.DEFAULT_LOGS[src]).expanduser()
         state = "disabled" if not bcfg.get("enabled", True) else ("found" if p.is_dir() else "missing")
         print(f"  - {PROVIDERS[src].NAME if src in PROVIDERS else src:<7} {p}  [{state}]")
+    print("  `ai-quota usage` reads the same logs on demand; nothing is stored.")
     print("\nFiles written (mode 600, dirs 700; no tokens: percentages, timestamps, plan names and,"
           " for the breakdown, project folder names, model families and token-derived units):")
     print(f"  - config   {config.path()}")
@@ -252,6 +255,81 @@ def cmd_breakdown(cfg: dict, args) -> int:
     print("Estimates from this machine's Claude Code / Codex logs only; web, desktop and other machines"
           " aren't included.")
     return 0
+
+
+def _compact(n) -> str:
+    """1234 -> 1.2k, 2500000 -> 2.5M (text output only)."""
+    if n is None:
+        return "-"
+    for div, suffix in ((1e9, "G"), (1e6, "M"), (1e3, "k")):
+        if abs(n) >= div:
+            return f"{n / div:.1f}{suffix}"
+    return f"{n:.0f}"
+
+
+def _usage_text(rows: list[dict], by: str, cov: dict, project: str | None) -> None:
+    head = f"Token use {cov['since']} .. {cov['until']}" + (f", project {render.clean(project)}" if project else "")
+    print(head + (" (per session)" if by == "session" else ""))
+    if not rows:
+        print("  no logged usage in this period")
+    elif by == "day":
+        print(f"  {'date':<10} {'provider':<7} {'model':<14} {'sess':>4} {'input':>7} {'c.write':>7}"
+              f" {'c.read':>7} {'output':>7} {'subagt':>7} {'units':>7} {'1st c.w':>7} {'tok/ses':>7}")
+        for r in rows:
+            t = r["tokens"]
+            print(f"  {r['date']:<10} {r['provider']:<7} {render.clean(r['family'])[:14]:<14} {r['sessions']:>4}"
+                  f" {_compact(t['input']):>7} {_compact(t['cache_write']):>7} {_compact(t['cache_read']):>7}"
+                  f" {_compact(t['output']):>7} {_compact(r['subagent_tokens']):>7} {_compact(r['units']):>7}"
+                  f" {_compact(r['first_msg']['median_cache_write']):>7} {_compact(r['tokens_per_session']):>7}")
+    else:
+        print(f"  {'start':<16} {'provider':<7} {'model':<14} {'project':<24} {'1st in':>7} {'1st c.w':>7}"
+              f" {'total':>7}")
+        for r in rows:
+            print(f"  {r['start'][:16].replace('T', ' '):<16} {r['provider']:<7} {render.clean(r['family'])[:14]:<14}"
+                  f" {render.clean(r['project'])[:24]:<24} {_compact(r['first']['input']):>7}"
+                  f" {_compact(r['first']['cache_write']):>7} {_compact(r['total_tokens']):>7}")
+    oldest = ", ".join(f"{p} {d or 'none'}" for p, d in cov["oldest"].items())
+    print(f"Coverage: {cov['files_scanned']} log files; oldest log: {oldest}.")
+    if cov["truncated"]:
+        print(f"TRUNCATED: logs start after {cov['since']}; days before the oldest log show no usage"
+              " because there are no logs, not because nothing was used.")
+    if cov["partial"]:
+        print("PARTIAL: the scan stopped early (time budget or a very large file); totals are too low.")
+    print("Token counts from this computer's Claude Code / Codex logs only; subagent tokens are in the totals,"
+          " never in sessions or first-message medians.")
+
+
+def cmd_usage(cfg: dict, args) -> int:
+    """Token use per day or per session over a period, read from the local session logs now."""
+    bcfg = cfg.get("breakdown", {})
+    if not bcfg.get("enabled", True):
+        print("The usage breakdown is disabled ([breakdown] enabled = false).", file=sys.stderr)
+        return 1
+    today = date.today()
+    until = args.until or today
+    since = args.since or until - timedelta(days=6)   # 7 days, both included
+    if since > until:
+        print("ai-quota usage: --since must not be after --until (default: today)", file=sys.stderr)
+        return 2
+    providers = (args.provider,) if args.provider else usage_logs.SOURCES
+    start = datetime.combine(since, datetime.min.time()).astimezone()
+    end = datetime.combine(until + timedelta(days=1), datetime.min.time()).astimezone()
+    res = usage_logs.scan(bcfg, start, end, providers=providers)
+    rows = usage_query.aggregate(res, by=args.by, project=args.project, provider=args.provider)
+    cov = usage_query.coverage(res, since, until, providers)
+    no_logs = all(d is None for d in cov["oldest"].values())
+    if args.json:
+        print(json.dumps({
+            "kind": "ai-quota.usage", "version": 1, "generated_at": iso(utcnow()),
+            "tz": datetime.now().astimezone().isoformat()[-6:],   # offset when generated
+            "query": {"since": since.isoformat(), "until": until.isoformat(), "by": args.by,
+                      "project": args.project, "provider": args.provider},
+            "coverage": cov, "rows": rows}, separators=(",", ":")))
+    elif no_logs:
+        print("No Claude Code / Codex session logs found (see `ai-quota doctor`).", file=sys.stderr)
+    else:
+        _usage_text(rows, args.by, cov, args.project)
+    return 1 if no_logs else 0
 
 
 def cmd_report(cfg: dict, args) -> int:
@@ -427,6 +505,21 @@ def _positive_hours(v: str) -> float:
     return h
 
 
+def _iso_date(v: str) -> date:
+    try:
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", v):
+            raise ValueError
+        return date.fromisoformat(v)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a date (YYYY-MM-DD): {v!r}") from None
+
+
+def _project_name(v: str) -> str:
+    if not usage_query.valid_project(v):
+        raise argparse.ArgumentTypeError("a project folder name (letters, digits, '._ +-', up to 48 characters)")
+    return v
+
+
 def main(argv: list[str] | None = None) -> int:
     os.umask(0o077)
     argv = sys.argv[1:] if argv is None else argv
@@ -474,6 +567,16 @@ def main(argv: list[str] | None = None) -> int:
     r = sub.add_parser("report", parents=[common], help="weekly report of the last ended weekly window")
     r.add_argument("--provider", choices=tuple(PROVIDERS), help="only this provider")
     r.add_argument("--all", action="store_true", help="every stored report, newest first")
+    u = sub.add_parser("usage", help="token use per day or per session over a period (local logs, read now)",
+                       description="Token use from this computer's Claude Code / Codex session logs, read now;"
+                       " nothing is stored. Subagent tokens count in the totals but are never sessions."
+                       " Session rows hold main-session tokens only (a subagent can't be linked to its session).")
+    u.add_argument("--project", type=_project_name, help="only this project folder name (basename)")
+    u.add_argument("--since", type=_iso_date, help="first day, YYYY-MM-DD (default: 6 days before --until, so 7 days)")
+    u.add_argument("--until", type=_iso_date, help="last day, YYYY-MM-DD, included (default: today)")
+    u.add_argument("--by", choices=("day", "session"), default="day", help="one row per day (default) or session")
+    u.add_argument("--provider", choices=usage_logs.SOURCES, help="only this provider")
+    u.add_argument("--json", action="store_true", help="one compact JSON line (stable keys, version 1)")
     sub.add_parser("init-config", help=f"write default config to {config.path()}")
     c = sub.add_parser("config", help="get or set the settings the preferences window can change")
     csub = c.add_subparsers(dest="action", required=True)
@@ -509,6 +612,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_breakdown(cfg, args)
     if args.cmd == "report":
         return cmd_report(cfg, args)
+    if args.cmd == "usage":
+        return cmd_usage(cfg, args)
     if args.cmd == "swiftbar":
         return cmd_swiftbar(cfg, args)
     if args.cmd == "notify":

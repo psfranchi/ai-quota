@@ -35,11 +35,12 @@
 # is set up). A file of that name is replaced only if it is ours (it carries
 # the marker line below); a symlink or someone else's file is left alone.
 #
-# Agent skill: agent-skill/quota-dispatch/SKILL.md is copied to
-# ~/.claude/skills/quota-dispatch/ (Claude Code) and ~/.agents/skills/quota-dispatch/
+# Agent skills (SKILLS below): each agent-skill/<name>/SKILL.md is copied to
+# ~/.claude/skills/<name>/ (Claude Code) and ~/.agents/skills/<name>/
 # (Codex user skills), on Linux and macOS, when ~/.claude resp. ~/.codex or
 # ~/.agents exists. An existing SKILL.md there is
-# replaced only if it carries the ai-quota-skill marker; a symlink or someone
+# replaced only if it carries the ai-quota-skill marker on the line right
+# after its frontmatter (see skill_marked); a symlink or someone
 # else's skill of that name is left alone with a warning.
 #
 # --claude-hook (opt-in): also add a PreToolUse entry (matcher Agent|Task,
@@ -59,7 +60,7 @@ PATHS=(bin src extension macos agent-skill)
 KEEP_OTHER_COPIES=2
 PLUGIN="ai-quota.5m.sh"
 PLUGIN_MARKER="# ai-quota-swiftbar-plugin"
-SKILL="quota-dispatch"
+SKILLS=(quota-dispatch usage-impact)
 SKILL_MARKER="<!-- ai-quota-skill:"
 OLD_UUID="ai-credits@local"
 OLD_SHARE="$HOME/.local/share/ai-credits"
@@ -222,12 +223,29 @@ sys.exit(0 if ok else 1)
 ' "$1" 2>/dev/null
 }
 
-# Copy the agent skill into the skills folder $1 (created if missing) as
-# $1/$SKILL/SKILL.md, only when the agent's folder $2 exists (it's installed). Only a SKILL.md of ours (marker) is replaced; a symlink,
+# True if $1 is a regular file (not a symlink) whose first line after its
+# frontmatter (within its first 100 lines) starts with $SKILL_MARKER. A skill
+# that merely quotes the marker somewhere else in its text is not ours.
+skill_marked() {
+  local line n=0 state=head
+  { [ -f "$1" ] && [ ! -L "$1" ]; } || return 1
+  while IFS= read -r line && [ "$n" -lt 100 ]; do
+    n=$((n + 1))
+    case "$state" in
+      head) [ "$line" = "---" ] || return 1; state=front ;;
+      front) [ "$line" = "---" ] && state=body ;;
+      body) case "$line" in "$SKILL_MARKER"*) return 0 ;; *) return 1 ;; esac ;;
+    esac
+  done < "$1"
+  return 1
+}
+
+# Copy the agent skill $1 into the skills folder $2 (created if missing) as
+# $2/$1/SKILL.md, only when the agent's folder $3 exists (it's installed). Only a SKILL.md of ours (marker) is replaced; a symlink,
 # a non-directory or a foreign skill of the same name is left alone.
 install_skill() {
-  local parent="$1" dest="$1/$SKILL" tmp
-  if [ ! -d "$2" ]; then
+  local name="$1" parent="$2" dest="$2/$1" tmp
+  if [ ! -d "$3" ]; then
     return 0
   fi
   mkdir -p -- "$parent"
@@ -239,14 +257,14 @@ install_skill() {
     echo "WARNING: $dest is a symlink or not a directory; left in place, skill not installed." >&2
     return 0
   fi
-  if [ -L "$dest/SKILL.md" ] || { [ -e "$dest/SKILL.md" ] && ! { [ -f "$dest/SKILL.md" ] && grep -qF -- "$SKILL_MARKER" "$dest/SKILL.md"; }; }; then
+  if [ -L "$dest/SKILL.md" ] || { [ -e "$dest/SKILL.md" ] && ! skill_marked "$dest/SKILL.md"; }; then
     echo "WARNING: $dest/SKILL.md exists and is not ours (no ai-quota marker); left in place." >&2
     return 0
   fi
   mkdir -p -- "$dest"
   tmp="$dest/.SKILL.md.ai-quota-tmp"
   rm -f -- "$tmp"
-  cp -- "$SRC/agent-skill/$SKILL/SKILL.md" "$tmp"
+  cp -- "$SRC/agent-skill/$name/SKILL.md" "$tmp"
   chmod 644 "$tmp"
   mv -f -- "$tmp" "$dest/SKILL.md"
   echo "Agent skill installed: $dest/SKILL.md"
@@ -393,13 +411,15 @@ remove_old_copies
 if [ "$MODE" = pinned ]; then
   prune_old_copies
 fi
-install_skill "$HOME/.claude/skills" "$HOME/.claude"
-# Codex reads user skills from ~/.agents/skills.
-if [ -d "$HOME/.codex" ]; then
-  install_skill "$HOME/.agents/skills" "$HOME"
-else
-  install_skill "$HOME/.agents/skills" "$HOME/.agents"
-fi
+for skill in "${SKILLS[@]}"; do
+  install_skill "$skill" "$HOME/.claude/skills" "$HOME/.claude"
+  # Codex reads user skills from ~/.agents/skills.
+  if [ -d "$HOME/.codex" ]; then
+    install_skill "$skill" "$HOME/.agents/skills" "$HOME"
+  else
+    install_skill "$skill" "$HOME/.agents/skills" "$HOME/.agents"
+  fi
+done
 if [ "$CLAUDE_HOOK" = 1 ]; then
   "$PY" -I "$SRC/bin/ai-quota" setup claude-hook --add \
     || echo "WARNING: Claude Code hook not added (see above); the rest is installed." >&2

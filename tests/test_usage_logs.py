@@ -67,6 +67,45 @@ class ParseTests(LogsHome):
         # (100 + 0.1 x 1000 + 5 x 20) x opus 5 = 1500. Synthetic zero row skipped.
         self.assertEqual(ev, [("alpha", "opus", 1500.0), ("alpha", "haiku", 100.0), ("beta", "sonnet", 900.0)])
 
+    def test_claude_lines_without_ids_are_not_merged(self):
+        # Neither message.id nor requestId: no dedup key, so neither streaming
+        # dedup nor the cross-file merge collapses unrelated turns.
+        line = ('{"type":"assistant","timestamp":"2030-01-01T10:0%d:00.000Z","cwd":"/x/alpha","message":'
+                '{"model":"claude-opus-9","usage":{"input_tokens":10,"output_tokens":%d}}}\n')
+        for name, text in (("a", line % (0, 1) + line % (1, 2)), ("b", line % (2, 3))):
+            dest = self.claude / f"p/{name}.jsonl"
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_text(text)
+            os.utime(dest, (NOW.timestamp(), NOW.timestamp()))
+        idx = self.update()
+        self.assertEqual([(e[3], e[4]) for e in self.events(idx, "claude")],
+                         [(75.0, ""), (100.0, ""), (125.0, "")])
+        bd = usage_logs.breakdown(idx, "claude", NOW - timedelta(hours=5), NOW)
+        self.assertEqual(bd, [{"project": "alpha", "family": "opus", "share_pct": 100.0, "est_pct": None}])
+        self.assertEqual(len(usage_logs.load_index()["claude"]), 2)   # "" keys survive a save / load
+
+    def test_corrupt_counts_ignored_in_the_index(self):
+        big = "9" * 400
+        claude = (FIX / "claude_session.jsonl").read_text().replace('"output_tokens":20}', '"output_tokens":1e999}') \
+            .replace('"input_tokens":200,', f'"input_tokens":{big},')
+        codex = (FIX / "codex_session.jsonl").read_text().replace('"total_tokens":1650', '"total_tokens":1e999') \
+            .replace('"output_tokens":150,', f'"output_tokens":{big},')
+        for dest, text in ((self.claude / "p/s.jsonl", claude), (self.codex / "2030/01/01/r.jsonl", codex)):
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_text(text)
+            os.utime(dest, (NOW.timestamp(), NOW.timestamp()))
+        idx = self.update()
+        # Claude msg A: (100 + 0.1 x 1000 + 5 x 10) x 5; msg B is all zeros. Codex: first turn only.
+        self.assertEqual([e[3] for e in self.events(idx, "claude")], [1250.0])
+        self.assertEqual([e[3] for e in self.events(idx, "codex")], [1040.0])
+        self.assertTrue(usage_logs.breakdown(idx, "codex", NOW - timedelta(hours=5), NOW))
+
+    def test_num_rejects_non_counts(self):
+        for v in (True, "5", None, [], float("inf"), float("nan"), -1, 0, 10 ** 400, 1e15):
+            self.assertEqual(usage_logs._num({"k": v}, "k"), 0.0, v)
+        self.assertEqual(usage_logs._num({"k": 12}, "k"), 12.0)
+        self.assertEqual(usage_logs._num({"k": 1e15 - 1}, "k"), 1e15 - 1)
+
     def test_codex_counts_total_increases(self):
         self.place("codex_session.jsonl", self.codex / "2030/01/01/rollout.jsonl")
         ev = [(e[1], e[2], e[3]) for e in self.events(self.update(), "codex")]
@@ -598,6 +637,169 @@ class CollectBreakdownTests(LogsHome):
             snap = self.run_collect()
         self.assertEqual(snap["providers"][0]["status"], "ok")
         self.assertNotIn("top", snap["providers"][0]["windows"][0])
+
+
+def _minute(h, m):
+    return int(datetime(2030, 1, 1, h, m, tzinfo=timezone.utc).timestamp() // 60)
+
+
+class ScanTests(LogsHome):
+    """scan(): raw token records over a period, read on demand."""
+    SINCE, UNTIL = datetime(2030, 1, 1, 0, 0, tzinfo=timezone.utc), NOW
+
+    def scan(self, since=None, until=None, **kw):
+        return usage_logs.scan(self.bcfg, since or self.SINCE, until or self.UNTIL, **kw)
+
+    def rows(self, res):
+        return sorted((r.ts_minute, r.provider, r.project, r.family, r.tok, r.is_subagent, r.is_first)
+                      for r in res.records)
+
+    def test_claude_raw_tokens_subagent_and_first(self):
+        self.place("claude_session.jsonl", self.claude / "-home-fake-alpha/s1.jsonl")
+        self.place("claude_subagent.jsonl", self.claude / "-home-fake-alpha/s1/subagents/a1.jsonl")
+        res = self.scan(providers=("claude",))
+        self.assertEqual(self.rows(res), [
+            # msg A streamed twice: once, at the larger usage. Synthetic zero row skipped.
+            (_minute(10, 0), "claude", "alpha", "opus", (100.0, 0.0, 1000.0, 20.0), False, True),
+            (_minute(10, 10), "claude", "alpha", "haiku", (50.0, 0.0, 0.0, 10.0), True, False),
+            (_minute(11, 30), "claude", "beta", "sonnet", (200.0, 0.0, 0.0, 20.0), False, False),
+        ])
+        self.assertEqual((res.files_scanned, res.partial), (2, False))
+        self.assertEqual(len({r.file_ix for r in res.records}), 2)
+
+    def test_claude_sidechain_lines_are_subagent_and_never_first(self):
+        # isSidechain alone (no subagents/ folder) marks a line as subagent work;
+        # cache_creation_input_tokens counts, the cache_creation sub-dict is ignored.
+        self.place("claude_sidechain.jsonl", self.claude / "-home-fake-alpha/s2.jsonl")
+        self.assertEqual(self.rows(self.scan(providers=("claude",))), [
+            (_minute(10, 20), "claude", "alpha", "sonnet", (30.0, 2000.0, 500.0, 40.0), True, False),
+            (_minute(10, 25), "claude", "alpha", "sonnet", (10.0, 0.0, 2500.0, 20.0), True, False),
+        ])
+
+    def test_codex_raw_tokens_and_first(self):
+        self.place("codex_session.jsonl", self.codex / "2030/01/01/rollout.jsonl")
+        self.assertEqual(self.rows(self.scan(providers=("codex",))), [
+            # (uncached input, cache write, cached input, output); the repeated event counts nothing.
+            (_minute(12, 1), "codex", "gamma", "gpt-9-codex", (600.0, 0.0, 400.0, 100.0), False, True),
+            (_minute(12, 10), "codex", "gamma", "gpt-9-codex", (300.0, 0.0, 200.0, 50.0), False, False),
+        ])
+
+    def test_codex_subagent_and_cache_write(self):
+        # The first session_meta has source {"subagent": ...}; the parent's
+        # copied session_meta after it does not make it a main session.
+        self.place("codex_subagent.jsonl", self.codex / "2030/01/01/rollout-sub.jsonl")
+        self.assertEqual(self.rows(self.scan(providers=("codex",))), [
+            # Starts from the parent's running total: only last_token_usage counts
+            # (cache write 1500 - (1500 - 1000) = 1000). Cached and cache-written
+            # tokens are part of input_tokens: uncached = 2000 - 500 - 1000.
+            (_minute(12, 31), "codex", "gamma", "gpt-9-codex", (500.0, 1000.0, 500.0, 100.0), True, False),
+            (_minute(12, 35), "codex", "gamma", "gpt-9-codex", (0.0, 200.0, 800.0, 60.0), True, False),
+        ])
+
+    def test_codex_tokens_sum_to_total_tokens(self):
+        # sum(tok) is each turn's total_tokens delta (last_token_usage.total_tokens
+        # here): cache writes are not counted twice.
+        self.place("codex_subagent.jsonl", self.codex / "2030/01/01/rollout-sub.jsonl")
+        self.place("codex_session.jsonl", self.codex / "2030/01/01/rollout.jsonl")
+        got = sorted((r.ts_minute, sum(r.tok)) for r in self.scan(providers=("codex",)).records)
+        self.assertEqual(got, [(_minute(12, 1), 1100.0), (_minute(12, 10), 550.0),
+                               (_minute(12, 31), 2100.0), (_minute(12, 35), 1060.0)])
+
+    def test_units_match_the_index(self):
+        # The index (breakdown) and scan() share one parser: same turns, same units.
+        for fx in ("claude_session", "claude_subagent", "claude_sidechain"):
+            self.place(f"{fx}.jsonl", self.claude / f"-home-fake-alpha/{fx}.jsonl")
+        for fx in ("codex_session", "codex_subagent", "codex_resumed", "codex_meter"):
+            self.place(f"{fx}.jsonl", self.codex / f"2030/01/01/{fx}.jsonl")
+        idx = self.update()
+        res = self.scan()
+        for src in ("claude", "codex"):
+            want = sorted((e[0], e[1], e[2], e[3]) for e in self.events(idx, src))
+            got = sorted((r.ts_minute, r.project, r.family, usage_logs._units(src, r.family, r.tok))
+                         for r in res.records if r.provider == src)
+            self.assertEqual(got, want)
+        # Codex index state keeps its format (no cache-write total, no subagent flag).
+        for entry in idx["codex"].values():
+            self.assertLessEqual(set(entry["state"]), {"project", "family", "tot"})
+            self.assertEqual(len(entry["state"]["tot"]), 4)
+
+    def test_dedup_across_files_keeps_largest(self):
+        self.place("codex_session.jsonl", self.codex / "2030/01/01/rollout-a.jsonl")
+        self.place("codex_session.jsonl", self.codex / "2030/01/01/rollout-b.jsonl")
+        res = self.scan(providers=("codex",))
+        self.assertEqual(len(res.records), 2)
+        self.assertEqual(sum(r.is_first for r in res.records), 1)
+        # Claude: a larger usage for the same message in another file wins.
+        self.place("claude_session.jsonl", self.claude / "p/s1.jsonl")
+        bigger = (FIX / "claude_session.jsonl").read_text().replace('"output_tokens":20}', '"output_tokens":99}')
+        (self.claude / "p/s2.jsonl").write_text(bigger)
+        os.utime(self.claude / "p/s2.jsonl", (NOW.timestamp(), NOW.timestamp()))
+        recs = self.scan(providers=("claude",)).records
+        self.assertEqual(sorted(r.tok[3] for r in recs), [99.0, 99.0])
+
+    def test_time_range(self):
+        self.place("claude_session.jsonl", self.claude / "p/s1.jsonl")
+        res = self.scan(since=datetime(2030, 1, 1, 10, 0, tzinfo=timezone.utc),
+                        until=datetime(2030, 1, 1, 11, 30, tzinfo=timezone.utc), providers=("claude",))
+        self.assertEqual([(r.ts_minute, r.is_first) for r in res.records], [(_minute(10, 0), True)])
+        # is_first belongs to the session's real first turn, even outside the range.
+        res = self.scan(since=datetime(2030, 1, 1, 11, 0, tzinfo=timezone.utc), providers=("claude",))
+        self.assertEqual([(r.ts_minute, r.is_first) for r in res.records], [(_minute(11, 30), False)])
+
+    def test_old_files_skipped_but_set_oldest(self):
+        self.place("claude_session.jsonl", self.claude / "p/new.jsonl")
+        self.place("claude_session.jsonl", self.claude / "p/old.jsonl", when=NOW - timedelta(days=40))
+        res = self.scan(providers=("claude",))
+        self.assertEqual(res.files_scanned, 1)
+        self.assertEqual(res.oldest, {"claude": (NOW - timedelta(days=40)).astimezone().date().isoformat()})
+        self.assertEqual(self.scan(providers=("codex",)).oldest, {"codex": None})
+
+    def test_symlink_skipped(self):
+        real = self.place("claude_session.jsonl", self.base / "elsewhere/s.jsonl")
+        (self.claude / "p").mkdir(parents=True)
+        (self.claude / "p/link.jsonl").symlink_to(real)
+        res = self.scan(providers=("claude",))
+        self.assertEqual((res.records, res.files_scanned), ([], 0))
+
+    def test_file_over_cap_is_partial(self):
+        self.place("claude_session.jsonl", self.claude / "p/s1.jsonl")
+        cap = len((FIX / "claude_session.jsonl").read_bytes().split(b"\n", 2)[0]) + 700
+        with mock.patch.object(usage_logs, "SCAN_CAP", cap):
+            res = self.scan(providers=("claude",))
+        self.assertTrue(res.partial)
+        self.assertLess(len(res.records), 2)
+
+    def test_overlong_line_skipped(self):
+        self.place("claude_session.jsonl", self.claude / "p/s1.jsonl")
+        lines = (FIX / "claude_session.jsonl").read_bytes().split(b"\n")
+        limit = len(lines[2]) - 1   # only msg A's second (larger, output 20) copy is longer
+        self.assertEqual(sum(len(ln) > limit for ln in lines), 1)
+        with mock.patch.object(usage_logs, "MAX_LINE", limit):
+            res = self.scan(providers=("claude",))
+        self.assertEqual(sorted((r.ts_minute, r.tok[3]) for r in res.records),
+                         [(_minute(10, 0), 10.0), (_minute(11, 30), 20.0)])
+        self.assertFalse(res.partial)
+
+    def test_deadline_is_partial(self):
+        self.place("claude_session.jsonl", self.claude / "p/s1.jsonl")
+        res = self.scan(deadline=time.monotonic() - 1)
+        self.assertTrue(res.partial)
+        self.assertEqual(res.records, [])
+
+    def test_no_text_ids_or_paths(self):
+        self.place("claude_session.jsonl", self.claude / "-home-fake-alpha/s1.jsonl")
+        self.place("claude_subagent.jsonl", self.claude / "-home-fake-alpha/s1/subagents/agent-a1.jsonl")
+        self.place("claude_sidechain.jsonl", self.claude / "-home-fake-alpha/s2.jsonl")
+        self.place("codex_subagent.jsonl", self.codex / "2030/01/01/rollout-sess-SECRET.jsonl")
+        self.place("codex_session.jsonl", self.codex / "2030/01/01/rollout.jsonl")
+        res = self.scan()
+        self.assertEqual(len(res.records), 9)
+        dump = repr(res)
+        for s in SECRETS + (str(self.base), "rollout", "subagents", "-home-"):
+            self.assertNotIn(s, dump)
+        for r in res.records:
+            self.assertIsInstance(r.file_ix, int)
+            self.assertTrue(all(isinstance(v, float) for v in r.tok))
 
 
 if __name__ == "__main__":

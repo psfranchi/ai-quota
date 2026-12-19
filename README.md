@@ -87,8 +87,8 @@ ai-quota doctor       # shows exactly what is read, written and contacted
 (via `git archive HEAD`) to `~/.local/share/ai-quota/<rev>/` and links `~/.local/bin/ai-quota` and
 the GNOME extension to that copy. Uncommitted edits are refused ("commit first"), so nothing in
 the working tree runs with access to your credentials until you commit and reinstall. It also
-creates `~/.config/ai-quota/config.toml` and installs the `quota-dispatch` agent skill (see
-[Agent routing](#agent-routing)).
+creates `~/.config/ai-quota/config.toml` and installs the `quota-dispatch` and `usage-impact`
+agent skills (see [Agent routing](#agent-routing) and [Usage over time](#usage-over-time)).
 
 Options:
 - `--claude-hook` also adds the opt-in Claude Code hook (see [below](#claude-code-hook-opt-in)).
@@ -149,6 +149,7 @@ Wayland: log out and back in after an upgrade that changes the extension. See
 | `ai-quota statusline` | Claude Code status line |
 | `ai-quota history --hours 48` | trends from local history |
 | `ai-quota breakdown [--window 5h\|week]` | estimated share of each window per project and model, plus the unlogged part |
+| `ai-quota usage [--project NAME] [--since D] [--until D] [--by day\|session] [--json]` | token use per day or per session over a period, from local logs ([below](#usage-over-time)) |
 | `ai-quota report [--provider claude\|codex] [--all]` | weekly report of the last ended weekly window |
 | `ai-quota advise [--current claude\|codex] [--json]` | which engine has room for delegated work (cache only) |
 | `ai-quota setup claude-hook --add\|--remove` | add / remove the opt-in Claude Code hook |
@@ -162,6 +163,69 @@ Claude Code status line, in `~/.claude/settings.json`:
 ```json
 "statusLine": {"type": "command", "command": "ai-quota statusline"}
 ```
+
+## Usage over time
+`ai-quota usage` answers "did this change make agent work cheaper?": raw token counts per day (or
+per session) over any period the local session logs still cover.
+
+```sh
+ai-quota usage --project ai-quota --since 2026-12-01 --until 2026-12-07
+ai-quota usage --project ai-quota --by session --json
+```
+
+- `--since` / `--until` are local dates (`YYYY-MM-DD`), **both included**. `--until` defaults to
+  today, `--since` to 6 days before `--until` (7 days in all).
+- `--project NAME` keeps one project folder (its basename, as in `breakdown`); `--provider
+  claude|codex` keeps one provider; `--by day` (default) or `--by session`.
+- Per day (and provider and model family): tokens (`input`, `cache_write`, `cache_read`,
+  `output`), weighted `units` (the `breakdown` scale), `sessions` started that day, `subagent_tokens`,
+  the median first-message `cache_write` / `input` (`first_msg`) and `tokens_per_session`.
+  Per session: its start minute, the first message's tokens and the session's total.
+- **Subagents** count in the totals but are never sessions and never in the first-message medians.
+  A **resumed** session (a new log file that replays the earlier turns) is the same session: its
+  later turns add to the original session, which keeps its start.
+- The logs are read now, read-only; nothing is cached or stored, and there is no `--force`. It
+  follows `[breakdown] enabled` (exit 1 when off or when there are no logs; exit 2 on bad arguments).
+
+**JSON contract** (`--json`, one line; keys are stable, a breaking change bumps `version`):
+```json
+{"kind":"ai-quota.usage","version":1,"generated_at":"…","tz":"-03:00",
+ "query":{"since":"2026-12-01","until":"2026-12-07","by":"day","project":"ai-quota","provider":null},
+ "coverage":{"since":"2026-12-01","until":"2026-12-07","oldest":{"claude":"2026-11-27","codex":"2026-10-15"},
+             "truncated":false,"partial":false,"files_scanned":42},
+ "rows":[{"date":"2026-12-01","provider":"claude","family":"opus","project":"ai-quota",
+          "tokens":{"input":0,"cache_write":0,"cache_read":0,"output":0},"units":0.0,"sessions":0,
+          "subagent_tokens":0,"first_msg":{"median_cache_write":null,"median_input":null,"n":0},
+          "tokens_per_session":null}]}
+```
+Session rows (`--by session`) are `{"start","provider","family","project","first":{…tokens},"total_tokens"}`.
+`tz` is the local UTC offset when the output was generated; each `start` carries its own offset
+(they differ across a daylight-saving change). Codex `input` is the uncached part (the log's input
+minus cached and cache-written tokens), so the four token counts add up to Codex's `total_tokens`.
+Other tools can join on `project` (folder basename) and `date` (local `YYYY-MM-DD`) or a session's
+`start` (local ISO minute); ai-quota depends on none of them.
+
+**Coverage.** `coverage.oldest` is the date of each provider's oldest log on this computer (its
+last-modified date, so the logs may start earlier; `truncated` errs on the safe side).
+`truncated: true` means the period starts before that, so the early days show no usage because
+there are no logs, not because nothing was used. `partial: true` means the scan stopped early (its
+time budget, or a log over 64 MiB), so totals are too low. Claude Code deletes old session logs
+after `cleanupPeriodDays` (about 30 days by default); how long Codex keeps `~/.codex/sessions`
+is up to Codex, so check `coverage.oldest`. Numbers are estimates from **this computer's** logs
+only (no other machines, no web or mobile use).
+
+**Privacy.** Like the breakdown, it keeps only project folder basenames, model families, token
+counts, dates and minutes: never message text, session / request / account IDs or full paths, and
+nothing is written to disk.
+
+### The `usage-impact` skill
+`./install.sh` also installs a `usage-impact` skill (same folders and rules as `quota-dispatch`
+below). Ask your agent, e.g. *"Did the agentic_base upgrade on 2026-12-10 reduce usage in
+my-app?"*: it checks coverage, picks the largest equal before/after span (at most 14 days, ending
+yesterday at the latest), runs `ai-quota usage --json` for both, and compares the median first-message
+`cache_write` per session (Claude; `input` for Codex), sessions per day, tokens per session (noisy)
+and the model mix. It shows the session count of each side and gives no verdict with fewer than
+10 sessions on either side (it says how many more days are needed instead).
 
 ## Agent routing
 ### `ai-quota advise`
@@ -203,7 +267,7 @@ work the agent runs `ai-quota advise --json --current <itself>`; when `switch` i
 The brief goes on stdin (never as an argument) and carries a standing "do not read credential
 files" line. Only delegated work moves; the agent never switches its own engine. Without
 `ai-quota`, on an error or with `switch` false it delegates as usual. A skill folder of the same
-name that isn't ours (no `ai-quota-skill` marker) or is a symlink is left alone; `uninstall.sh`
+name that isn't ours (no `ai-quota-skill` marker on the line after its frontmatter) or is a symlink is left alone; `uninstall.sh`
 removes only ours.
 
 > **What delegation means.** Delegated work leaves the calling engine's permission rules and
@@ -308,7 +372,7 @@ Credential and session-log paths are never editable from the UI; change them in 
 ./uninstall.sh
 ```
 Removes the `~/.local/bin/ai-quota` link, the installed copies, the extension (and its entry in
-GNOME's enabled list), the `quota-dispatch` skill folders that are ours, the Claude Code hook entry
+GNOME's enabled list), the `quota-dispatch` and `usage-impact` skill folders that are ours, the Claude Code hook entry
 if you added it, and on macOS the SwiftBar plugin if it is ours (a regular file with the ai-quota
 marker line).
 

@@ -4,6 +4,33 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.8.0] - 2026-12-19
+
+### Added
+- `ai-quota usage [--project NAME] [--since D] [--until D] [--by day|session] [--provider …] [--json]`:
+  raw token use (input, cache write, cache read, output) per day or per session over any period the
+  local Claude Code / Codex logs still cover, read on demand (nothing stored). Subagent tokens
+  count in the totals but never as sessions; a resumed session stays one session. `--json` is a
+  versioned contract (`kind: ai-quota.usage`, `version: 1`) with `coverage` (`oldest`,
+  `truncated`, `partial`) and join keys `project` + `date` / `start` for other tools.
+  Messages (including "breakdown disabled", exit 1) go to stderr, so `--json` stdout is only JSON.
+- `usage-impact` agent skill (installed next to `quota-dispatch`; `install.sh` / `uninstall.sh`
+  now handle a list of skills): compares equal before/after periods around a date, led by the
+  median first-message cache write per session, with sample sizes and no verdict under 10 sessions
+  per side.
+- Log parsing yields raw token counts per turn, including Codex `cache_write_input_tokens`; the
+  breakdown's weighted units are unchanged.
+
+### Fixed
+- Breakdown: Claude log lines with neither a message id nor a request id are no longer merged
+  into one turn (they were de-duplicated as if they were the same message).
+- A huge or non-finite token count in a log (e.g. `1e999`, a 400-digit number) is ignored instead
+  of crashing the parser or emptying the breakdown.
+
+### Changed
+- `install.sh` / `uninstall.sh` treat a skill as ours only when the `<!-- ai-quota-skill:` marker
+  starts the line right after its frontmatter (a skill that merely quotes the marker is left alone).
+
 ## [0.7.3] - 2026-12-19
 
 ### Changed

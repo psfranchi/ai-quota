@@ -10,7 +10,7 @@ PLUGIN="ai-quota.5m.sh"
 PLUGIN_MARKER="# ai-quota-swiftbar-plugin"
 # Leftovers of the same install under the name before v0.6.1 (ai-credits) are
 # removed by the same rules.
-SKILL="quota-dispatch"
+SKILLS=(quota-dispatch usage-impact)
 SKILL_MARKER="<!-- ai-quota-skill:"
 OLD_UUID="ai-credits@local"
 OLD_EXT_LINK="$HOME/.local/share/gnome-shell/extensions/$OLD_UUID"
@@ -128,14 +128,32 @@ remove_plugin() {
   fi
 }
 
-# Remove the agent skill $1/$SKILL, only if its SKILL.md is ours (a regular
-# file with the marker, in a real directory). Other files in it are kept.
+# True if $1 is a regular file (not a symlink) whose first line after its
+# frontmatter (within its first 100 lines) starts with $SKILL_MARKER. A skill
+# that merely quotes the marker somewhere else in its text is not ours.
+skill_marked() {
+  local line n=0 state=head
+  { [ -f "$1" ] && [ ! -L "$1" ]; } || return 1
+  while IFS= read -r line && [ "$n" -lt 100 ]; do
+    n=$((n + 1))
+    case "$state" in
+      head) [ "$line" = "---" ] || return 1; state=front ;;
+      front) [ "$line" = "---" ] && state=body ;;
+      body) case "$line" in "$SKILL_MARKER"*) return 0 ;; *) return 1 ;; esac ;;
+    esac
+  done < "$1"
+  return 1
+}
+
+# Remove the agent skill $1 from the skills folder $2 ($2/$1), only if its
+# SKILL.md is ours (a regular file with the marker, in a real directory).
+# Other files in it are kept.
 remove_skill() {
-  local dest="$1/$SKILL"
+  local dest="$2/$1"
   if [ -L "$dest" ]; then
     echo "WARNING: $dest is a symlink (not installed by us); left in place." >&2
   elif [ -d "$dest" ]; then
-    if [ -f "$dest/SKILL.md" ] && [ ! -L "$dest/SKILL.md" ] && grep -qF -- "$SKILL_MARKER" "$dest/SKILL.md"; then
+    if skill_marked "$dest/SKILL.md"; then
       rm -f -- "$dest/SKILL.md"
       if rmdir -- "$dest" 2>/dev/null; then
         echo "Removed agent skill $dest"
@@ -159,8 +177,10 @@ if [ -e "$HOME/.claude/settings.json" ] || [ -L "$HOME/.claude/settings.json" ];
       || echo "WARNING: could not check ~/.claude/settings.json for the ai-quota hook (see above)." >&2
   fi
 fi
-remove_skill "$HOME/.claude/skills"
-remove_skill "$HOME/.agents/skills"
+for skill in "${SKILLS[@]}"; do
+  remove_skill "$skill" "$HOME/.claude/skills"
+  remove_skill "$skill" "$HOME/.agents/skills"
+done
 
 if [ "$OS" != Darwin ]; then
   gnome-extensions disable "$UUID" 2>/dev/null || true
@@ -200,4 +220,4 @@ except Exception:
     sys.exit(1)
 PY
 fi
-echo "Removed CLI + extension links, installed copies, the agent skill and the opt-in Claude Code hook. Data left in ~/.config, ~/.cache, ~/.local/state under ai-quota/ (delete manually if wanted)."
+echo "Removed CLI + extension links, installed copies, the agent skills and the opt-in Claude Code hook. Data left in ~/.config, ~/.cache, ~/.local/state under ai-quota/ (delete manually if wanted)."

@@ -24,6 +24,7 @@ import time
 from bisect import bisect_right
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import NamedTuple
 
 from . import history, paths
 from .model import parse_iso
@@ -35,6 +36,10 @@ PARSE_BUDGET_SECONDS = 5.0
 READ_CAP = 32 * 1024 * 1024   # per file per run; the rest is read next time
 HEAD_BYTES = 4096              # hashed to detect a file recreated at the same path
 CHECK_EVERY = 500             # lines between deadline checks
+SCAN_CAP = 64 * 1024 * 1024   # scan(): per file; a larger file is read up to this and marked partial
+MAX_LINE = 4 * 1024 * 1024    # scan(): a longer line is skipped unparsed (no usage line is near this)
+MAX_TOKENS = 1e15             # a token count at or above this is treated as corrupt (0)
+SCAN_BUDGET_SECONDS = 30.0
 SOURCES = ("claude", "codex")
 DEFAULT_LOGS = {"claude": "~/.claude/projects", "codex": "~/.codex/sessions"}
 
@@ -80,8 +85,16 @@ def codex_family(model) -> str:
 
 
 def _num(d: dict, key: str) -> float:
+    """A token count as a float; 0.0 for anything else (bool, non-number, a
+    huge int float() can't hold, inf / nan, <= 0 or >= MAX_TOKENS)."""
     v = d.get(key)
-    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0 else 0.0
+    if not isinstance(v, (int, float)) or isinstance(v, bool):
+        return 0.0
+    try:
+        f = float(v)
+    except OverflowError:
+        return 0.0
+    return f if math.isfinite(f) and 0 < f < MAX_TOKENS else 0.0
 
 
 def _minute(ts) -> int | None:
@@ -121,92 +134,149 @@ def _meter(rate_limits, t: int, entry: dict) -> None:
 
 
 # ---------- per-line parsers (pure) ----------
+#
+# Each parser extracts raw token counts first, tok = (input, cache_write,
+# cache_read, output), then weights them into units. The index (update /
+# breakdown) stores units; scan() hands out the raw counts.
 
-def _claude_line(raw: bytes, entry: dict) -> None:
+def _units_claude(tok: tuple, fam: str) -> float:
+    """input + 1.25 x cache write + 0.1 x cache read + 5 x output, times a model factor."""
+    inp, cache_write, cache_read, out = tok
+    return round((inp + 1.25 * cache_write + 0.1 * cache_read + 5 * out) * CLAUDE_FACTOR[fam], 1)
+
+
+def _units_codex(tok: tuple) -> float:
+    """Non-cached input (cache writes included, at full weight) + 0.1 x cached
+    input + 4 x output."""
+    uncached, cache_write, cached, out = tok
+    return round(uncached + cache_write + 0.1 * cached + 4 * out, 1)
+
+
+def _claude_parse(raw: bytes):
+    """One Claude log line -> (minute, project, family, tok, dedup key, sidechain), or None."""
     if b'"usage"' not in raw:
-        return
+        return None
     try:
         r = json.loads(raw)
     except (ValueError, RecursionError):
-        return
+        return None
     if not isinstance(r, dict) or r.get("type") != "assistant":
-        return
+        return None
     msg = r.get("message")
     usage = msg.get("usage") if isinstance(msg, dict) else None
     t = _minute(r.get("timestamp"))
     if not isinstance(usage, dict) or t is None:
+        return None
+    tok = (_num(usage, "input_tokens"), _num(usage, "cache_creation_input_tokens"),
+           _num(usage, "cache_read_input_tokens"), _num(usage, "output_tokens"))
+    # Streaming writes the same message several times: only a truncated hash
+    # of the ids is kept, to count it once (largest usage seen). A line with
+    # neither id gets no key ("") and is never merged with another line.
+    mid, rid = msg.get("id"), r.get("requestId")
+    key = "" if mid is None and rid is None else _short_hash(f"{mid}\x00{rid}")
+    return t, _project(r.get("cwd")), claude_family(msg.get("model")), tok, key, r.get("isSidechain") is True
+
+
+def _claude_line(raw: bytes, entry: dict) -> None:
+    rec = _claude_parse(raw)
+    if rec is None:
         return
-    fam = claude_family(msg.get("model"))
-    units = (_num(usage, "input_tokens") + 1.25 * _num(usage, "cache_creation_input_tokens")
-             + 0.1 * _num(usage, "cache_read_input_tokens") + 5 * _num(usage, "output_tokens"))
-    units = round(units * CLAUDE_FACTOR[fam], 1)
+    t, proj, fam, tok, key, _side = rec
+    units = _units_claude(tok, fam)
     if units <= 0:
         return
-    # Streaming writes the same message several times: count it once (largest
-    # usage seen). Only a truncated hash of the ids is kept.
-    key = _short_hash(f"{msg.get('id')}\x00{r.get('requestId')}")
     seen = entry["_seen"]  # hash -> event index, rebuilt per read by _read_file
-    if key in seen:
+    if key and key in seen:
         ev = entry["events"][seen[key]]
         ev[3] = max(ev[3], units)
         return
-    seen[key] = len(entry["events"])
-    entry["events"].append([t, _project(r.get("cwd")), fam, units, key])
+    if key:
+        seen[key] = len(entry["events"])
+    entry["events"].append([t, proj, fam, units, key])
 
 
-def _codex_line(raw: bytes, entry: dict) -> None:
+def _codex_parse(raw: bytes, st: dict, scratch: dict, meter_entry: dict | None = None):
+    """One Codex log line -> (minute, project, family, tok, dedup key), or None.
+    st is the file's persisted parser state (index format: project, family,
+    4-item running total). scratch is per-read and never persisted: it holds
+    the cache-write running total and, for scan(), whether the file's first
+    session_meta marks a subagent / forked rollout. meter_entry, when given,
+    receives the rate_limits readings (index only)."""
     if b'"token_count"' not in raw and b'"turn_context"' not in raw and b'"session_meta"' not in raw:
-        return
+        return None
     try:
         r = json.loads(raw)
     except (ValueError, RecursionError):
-        return
+        return None
     if not isinstance(r, dict) or not isinstance(r.get("payload"), dict):
-        return
-    p, st = r["payload"], entry["state"]
+        return None
+    p = r["payload"]
     kind = r.get("type")
     if kind in ("session_meta", "turn_context"):
         if isinstance(p.get("cwd"), str):
             st["project"] = _project(p["cwd"])
         if kind == "turn_context" and isinstance(p.get("model"), str):
             st["family"] = codex_family(p["model"])
-        return
+        if kind == "session_meta" and "subagent" not in scratch:
+            # Later session_meta lines are the parent's, copied into a fork.
+            src = p.get("source")
+            scratch["subagent"] = isinstance(src, dict) and "subagent" in src
+        return None
     if kind != "event_msg" or p.get("type") != "token_count":
-        return
+        return None
     t = _minute(r.get("timestamp"))
-    if t is not None:
-        _meter(p.get("rate_limits"), t, entry)
+    if t is not None and meter_entry is not None:
+        _meter(p.get("rate_limits"), t, meter_entry)
     info = p.get("info")
     tot = info.get("total_token_usage") if isinstance(info, dict) else None
     if not isinstance(tot, dict) or t is None:
-        return
+        return None
     cur = [_num(tot, "input_tokens"), _num(tot, "cached_input_tokens"),
            _num(tot, "output_tokens"), _num(tot, "total_tokens")]
+    cur_cw = _num(tot, "cache_write_input_tokens")
+    last = info.get("last_token_usage")
+    last = last if isinstance(last, dict) else {}
     prev = st.get("tot")
     if not (isinstance(prev, list) and len(prev) == 4 and all(isinstance(v, (int, float)) for v in prev)):
         # First event of this file: a resumed / forked rollout may start with
         # the earlier session's running total, so count only this turn's
         # last_token_usage and baseline at the rest.
-        last = info.get("last_token_usage")
-        last = last if isinstance(last, dict) else {}
         prev = [max(0.0, c - _num(last, k)) for c, k in
                 zip(cur, ("input_tokens", "cached_input_tokens", "output_tokens", "total_tokens"))]
         if not last:
             prev = [0.0, 0.0, 0.0, 0.0]
+    prev_cw = scratch.get("cw")
+    if not isinstance(prev_cw, float):  # same baseline rule as the others
+        prev_cw = max(0.0, cur_cw - _num(last, "cache_write_input_tokens")) if last else 0.0
     st["tot"] = cur
+    scratch["cw"] = cur_cw
     # Count only increases of the running total, so a repeated event is never
     # counted twice. A drop means the counter restarted: re-baseline.
     if cur[3] <= prev[3]:
-        return
+        return None
     d_in, d_cached, d_out = (max(0.0, c - q) for c, q in zip(cur[:3], prev[:3]))
     d_cached = min(d_cached, d_in)
-    units = round((d_in - d_cached) + 0.1 * d_cached + 4 * d_out, 1)
+    # Codex input_tokens include the cached and the cache-written tokens:
+    # split them out so sum(tok) == input + output (the total_tokens delta).
+    d_cw = min(max(0.0, cur_cw - prev_cw), d_in - d_cached)
+    tok = (d_in - d_cached - d_cw, d_cw, d_cached, d_out)
+    # A fork / resume may copy earlier token_count events verbatim into a
+    # new file: key the event by its timestamp and running total so it is
+    # counted once across files (like Claude rows).
+    key = _short_hash(f"{r.get('timestamp')}\x00{cur}")
+    return t, st.get("project", "?"), st.get("family", "other"), tok, key
+
+
+def _codex_line(raw: bytes, entry: dict) -> None:
+    # The index keeps no cache-write total (format unchanged; units ignore it),
+    # so each line gets a throwaway scratch.
+    rec = _codex_parse(raw, entry["state"], {}, entry)
+    if rec is None:
+        return
+    t, proj, fam, tok, key = rec
+    units = _units_codex(tok)
     if units > 0:
-        # A fork / resume may copy earlier token_count events verbatim into a
-        # new file: key the event by its timestamp and running total so
-        # breakdown() counts such a copy once across files (like Claude rows).
-        key = _short_hash(f"{r.get('timestamp')}\x00{cur}")
-        entry["events"].append([t, st.get("project", "?"), st.get("family", "other"), units, key])
+        entry["events"].append([t, proj, fam, units, key])
 
 
 PARSERS = {"claude": _claude_line, "codex": _codex_line}
@@ -370,6 +440,184 @@ def update(bcfg: dict, now: datetime | None = None, budget: float = PARSE_BUDGET
     if partial:
         new["partial"] = True  # in memory only: e.g. a weekly report waits for a complete index
     return new
+
+
+# ---------- on-demand scan (raw tokens over a period; nothing persisted) ----------
+
+class Record(NamedTuple):
+    """One counted turn. Numbers, a project basename and a model family only:
+    file_ix numbers the files of one scan() call (never a path or an id)."""
+    ts_minute: int
+    provider: str
+    project: str
+    family: str
+    tok: tuple          # (input, cache_write, cache_read, output)
+    file_ix: int
+    is_subagent: bool
+    is_first: bool      # the first counted turn of a main (non-subagent) session
+    session: int | None = None  # per-scan session number (a file_ix); None = the record's own file
+
+
+class ScanResult(NamedTuple):
+    records: list
+    files_scanned: int
+    partial: bool       # budget ran out or a file was larger than SCAN_CAP
+    # provider -> local date (YYYY-MM-DD) of its oldest log's mtime, or None.
+    # An mtime is the file's last write, not its first data, so the logs may
+    # start earlier than this: "truncated" then errs on the safe side.
+    oldest: dict
+
+
+def _units(provider: str, family: str, tok: tuple) -> float:
+    return _units_claude(tok, family) if provider == "claude" else _units_codex(tok)
+
+
+def _read_whole(path: str, deadline: float):
+    """(bytearray up to SCAN_CAP, truncated) of a regular file opened without
+    following a symlink, or None if it can't be read. The buffer is returned
+    as is (no bytes() copy)."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return None
+        buf = bytearray()
+        while len(buf) < SCAN_CAP:
+            if time.monotonic() > deadline:
+                return buf, True
+            chunk = os.read(fd, min(1 << 20, SCAN_CAP - len(buf)))
+            if not chunk:
+                break
+            buf += chunk
+        return buf, len(buf) >= SCAN_CAP and st.st_size > SCAN_CAP
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def _scan_file(buf: bytearray, provider: str, deadline: float):
+    """(rows, subagent file?, cut short?) of one log's complete lines; rows are
+    (minute, project, family, tok, key, sidechain line?) with units > 0. A
+    line longer than MAX_LINE is skipped without parsing."""
+    rows, st, scratch = [], {}, {}
+    pos, n = 0, 0
+    while (nl := buf.find(b"\n", pos)) >= 0:
+        if n % CHECK_EVERY == 0 and time.monotonic() > deadline:
+            return rows, scratch.get("subagent", False), True
+        n += 1
+        line = buf[pos:nl]
+        pos = nl + 1
+        if len(line) > MAX_LINE:
+            continue
+        if provider == "claude":
+            rec = _claude_parse(line)
+        else:
+            rec = _codex_parse(line, st, scratch)
+            rec = rec and (*rec, False)
+        if rec and _units(provider, rec[2], rec[3]) > 0:
+            rows.append(rec)
+    return rows, scratch.get("subagent", False), False
+
+
+def scan(bcfg: dict, since: datetime, until: datetime, deadline: float | None = None,
+         providers=SOURCES) -> ScanResult:
+    """Raw token records with since <= time < until, read from the logs now
+    (one pass per file, no index, nothing written). Files last modified before
+    `since` are skipped. A message logged more than once (Claude streaming,
+    Codex fork / resume copies) is counted once, at its largest usage; main
+    files that share such a message are one session (see _sessions)."""
+    deadline = time.monotonic() + SCAN_BUDGET_SECONDS if deadline is None else deadline
+    lo, hi = int(since.timestamp() // 60), int(until.timestamp() // 60)
+    records: list[Record] = []
+    files, partial, oldest = 0, False, {}
+    parent: dict[int, int] = {}   # file_ix -> an earlier main file of the same session
+    for provider in providers:
+        root = Path(bcfg.get(f"{provider}_logs") or DEFAULT_LOGS[provider]).expanduser()
+        oldest[provider] = None
+        if not root.is_dir():
+            continue
+        best: dict[str, int] = {}   # dedup key -> index in records (in memory only)
+        min_mtime = None
+        for path in _log_files(root, 0, deadline):
+            try:
+                mtime = os.lstat(path).st_mtime
+            except OSError:
+                continue
+            min_mtime = mtime if min_mtime is None else min(min_mtime, mtime)
+            if mtime < since.timestamp():
+                continue
+            got = _read_whole(path, deadline)
+            if got is None:
+                continue
+            buf, cut = got
+            rows, sub_meta, cut2 = _scan_file(buf, provider, deadline)
+            partial = partial or cut or cut2
+            ix = files
+            files += 1
+            file_sub = sub_meta or (provider == "claude"
+                                    and "subagents" in Path(os.path.relpath(path, root)).parts)
+            first_done = file_sub
+            for t, proj, fam, tok, key, side in rows:
+                is_sub = file_sub or side
+                is_first = not first_done and not is_sub
+                first_done = first_done or is_first
+                rec = Record(t, provider, proj, fam, tok, ix, is_sub, is_first)
+                if not key:   # no ids: never merged, never links two files
+                    records.append(rec)
+                    continue
+                if key not in best:
+                    best[key] = len(records)
+                    records.append(rec)
+                    continue
+                old = records[best[key]]
+                if not old.is_subagent and not is_sub and old.file_ix != ix:
+                    _link(parent, old.file_ix, ix)
+                if old.is_subagent and not is_sub:
+                    old = old._replace(ts_minute=t, project=proj, family=fam, file_ix=ix,
+                                       is_subagent=False, is_first=is_first)
+                if _units(provider, fam, tok) > _units(provider, old.family, old.tok):
+                    old = old._replace(tok=tok)
+                records[best[key]] = old
+        if time.monotonic() > deadline:
+            partial = True
+        if min_mtime is not None:
+            oldest[provider] = datetime.fromtimestamp(min_mtime).date().isoformat()
+    records = _sessions(records, parent)
+    return ScanResult([r for r in records if lo <= r.ts_minute < hi], files, partial, oldest)
+
+
+def _root(parent: dict, ix: int) -> int:
+    while parent.get(ix, ix) != ix:
+        ix = parent[ix]
+    return ix
+
+
+def _link(parent: dict, a: int, b: int) -> None:
+    """Join the sessions of main files a and b (the earlier-read file is the root)."""
+    ra, rb = _root(parent, a), _root(parent, b)
+    if ra != rb:
+        parent[max(ra, rb)] = min(ra, rb)
+
+
+def _sessions(records: list, parent: dict) -> list:
+    """Number each record's session. A resumed session's new file replays the
+    earlier turns (same dedup keys) and then goes on: main files that share a
+    turn are one session (chains A -> B -> C too). Only the session's earliest
+    first turn stays is_first, so a resume is never a new session."""
+    out, first_of = [], {}
+    for r in records:
+        r = r._replace(session=_root(parent, r.file_ix))
+        out.append(r)
+        if r.is_first and not r.is_subagent:
+            f = first_of.get(r.session)
+            if f is None or r.ts_minute < out[f].ts_minute:
+                first_of[r.session] = len(out) - 1
+    keep = set(first_of.values())
+    return [r._replace(is_first=False) if r.is_first and i not in keep else r for i, r in enumerate(out)]
 
 
 # ---------- aggregation ----------

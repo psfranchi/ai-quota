@@ -710,32 +710,49 @@ class InstallSandboxTests(unittest.TestCase):
 
     # ---------- agent skill + opt-in Claude Code hook ----------
 
-    def skill_dirs(self):
-        return self.home / ".claude/skills/quota-dispatch", self.home / ".agents/skills/quota-dispatch"
+    SKILLS = ("quota-dispatch", "usage-impact")
+
+    def skill_dirs(self, name="quota-dispatch"):
+        return self.home / f".claude/skills/{name}", self.home / f".agents/skills/{name}"
+
+    def test_every_skill_has_the_marker_line(self):
+        # The marker sits right after the frontmatter: install/uninstall find our copies by it.
+        self.assertEqual(sorted(p.name for p in (ROOT / "agent-skill").iterdir()), sorted(self.SKILLS))
+        for name in self.SKILLS:
+            lines = (ROOT / f"agent-skill/{name}/SKILL.md").read_text().splitlines()
+            end = lines.index("---", 1)
+            self.assertEqual(lines[1], f"name: {name}")
+            self.assertTrue(lines[end + 1].startswith("<!-- ai-quota-skill: "), name)
 
     def test_skill_installed_for_present_agents_and_removed(self):
-        claude_skill, codex_skill = self.skill_dirs()
         r = self.install()
         self.assertEqual(r.returncode, 0, r.stderr)
+        claude_skill, codex_skill = self.skill_dirs()
         self.assertFalse(claude_skill.parent.exists())  # no ~/.claude: no Claude Code, nothing created
         self.assertFalse(codex_skill.parent.exists())
         (self.home / ".claude").mkdir()
         (self.home / ".codex").mkdir()
         r = self.install()
         self.assertEqual(r.returncode, 0, r.stderr)
-        src = (ROOT / "agent-skill/quota-dispatch/SKILL.md").read_bytes()
-        for d in (claude_skill, codex_skill):
-            self.assertEqual((d / "SKILL.md").read_bytes(), src)
-            self.assertEqual(sorted(p.name for p in d.iterdir()), ["SKILL.md"])
-        (claude_skill / "SKILL.md").write_text("---\nname: quota-dispatch\n---\n<!-- ai-quota-skill: old -->\n")
+        for name in self.SKILLS:
+            src = (ROOT / f"agent-skill/{name}/SKILL.md").read_bytes()
+            for d in self.skill_dirs(name):
+                self.assertEqual((d / "SKILL.md").read_bytes(), src)
+                self.assertEqual(sorted(p.name for p in d.iterdir()), ["SKILL.md"])
+        for name in self.SKILLS:
+            claude_skill = self.skill_dirs(name)[0]
+            (claude_skill / "SKILL.md").write_text(f"---\nname: {name}\n---\n<!-- ai-quota-skill: old -->\n")
         r = self.install()  # an older copy of ours is replaced
-        self.assertEqual((claude_skill / "SKILL.md").read_bytes(), src)
+        for name in self.SKILLS:
+            src = (ROOT / f"agent-skill/{name}/SKILL.md").read_bytes()
+            self.assertEqual((self.skill_dirs(name)[0] / "SKILL.md").read_bytes(), src)
         self.assertFalse((self.home / ".claude/settings.json").exists())  # default never touches it
         r = self.uninstall()
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertFalse(claude_skill.exists())
-        self.assertFalse(codex_skill.exists())
-        self.assertTrue(claude_skill.parent.exists())
+        for name in self.SKILLS:
+            for d in self.skill_dirs(name):
+                self.assertFalse(d.exists())
+                self.assertTrue(d.parent.exists())
 
     def test_foreign_or_symlinked_skill_left_alone(self):
         claude_skill, codex_skill = self.skill_dirs()
@@ -751,10 +768,36 @@ class InstallSandboxTests(unittest.TestCase):
         self.assertIn("is a symlink", r.stderr)
         self.assertIn("someone else's", (claude_skill / "SKILL.md").read_text())
         self.assertEqual(list(target.iterdir()), [])
+        # The other skill is installed / removed as usual next to them.
+        other_claude, other_codex = self.skill_dirs("usage-impact")
+        self.assertTrue((other_claude / "SKILL.md").is_file())
+        self.assertTrue((other_codex / "SKILL.md").is_file())
         r = self.uninstall()
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("someone else's", (claude_skill / "SKILL.md").read_text())
         self.assertTrue(codex_skill.is_symlink())
+        self.assertFalse(other_claude.exists())
+        self.assertFalse(other_codex.exists())
+
+    def test_skill_quoting_the_marker_is_not_ours(self):
+        # Ours = the marker starts the first line after the frontmatter; a user
+        # skill that mentions it elsewhere (or has it before any frontmatter) is not.
+        (self.home / ".claude").mkdir()
+        foreign = {
+            "quota-dispatch": "---\nname: quota-dispatch\n---\n# mine\nNote: <!-- ai-quota-skill: x -->\n",
+            "usage-impact": "<!-- ai-quota-skill: x -->\n---\nname: usage-impact\n---\nmine\n",
+        }
+        for name, text in foreign.items():
+            d = self.skill_dirs(name)[0]
+            d.mkdir(parents=True)
+            (d / "SKILL.md").write_text(text)
+        r = self.install()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stderr.count("not ours"), 2)
+        r = self.uninstall()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        for name, text in foreign.items():
+            self.assertEqual((self.skill_dirs(name)[0] / "SKILL.md").read_text(), text)
 
     def test_claude_hook_opt_in_and_uninstall_removes_only_ours(self):
         settings = self.home / ".claude/settings.json"
