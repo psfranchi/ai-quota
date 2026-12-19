@@ -58,6 +58,17 @@ function isPlainObject(v) {
     return v !== null && typeof v === 'object' && !Array.isArray(v);
 }
 
+// No login for this provider on this machine (as render.not_set_up in the CLI):
+// left out of the top bar, alerts and usage pages; the menu says "not set up".
+function notSetUp(p) {
+    return p?.not_set_up === true;
+}
+
+// As render.setup_text in the CLI.
+function setupText(p) {
+    return `not set up on this machine${p.hint ? ` (${p.hint})` : ''}`;
+}
+
 function verticalBox(props = {}) {
     // GNOME 48+ prefers `orientation`; older shells only know `vertical`.
     const box = new St.BoxLayout(props);
@@ -410,6 +421,8 @@ class Indicator extends PanelMenu.Button {
         const now = Date.now();
         const seen = new Set();
         for (const p of snap.providers) {
+            if (notSetUp(p))
+                continue;
             // Weekly report: once per report id (kept while it is the newest one).
             const r = lastReport(p);
             if (r) {
@@ -499,22 +512,23 @@ class Indicator extends PanelMenu.Button {
             this._label.style_class = 'aic-label aic-unknown';
         } else {
             const style = snap.settings?.panel_style;
+            const provs = snap.providers.filter(p => !notSetUp(p));
             const usable = p => p.status === 'ok' || p.stale;
             const warnOf = p => p.windows.some(w => ['will_run_out', 'exhausted'].includes(w.pace?.status));
             let text;
             if (style === 'compact') {
-                const warn = snap.providers.some(p => usable(p) && warnOf(p));
-                const unknown = snap.providers.some(p => !usable(p)) ? ' ?' : '';
-                const login = snap.providers.some(p => p.status === 'expired') ? ' login?' : '';
+                const warn = provs.some(p => usable(p) && warnOf(p));
+                const unknown = provs.some(p => !usable(p)) ? ' ?' : '';
+                const login = provs.some(p => p.status === 'expired') ? ' login?' : '';
                 text = typeof snap.worst_pct === 'number'
                     ? `AI ${Math.round(snap.worst_pct)}%${warn ? '⚠' : ''}${unknown}${login}` : `AI ?${login}`;
             } else if (style === 'bars') {
-                this._renderBars(snap.providers.filter(usable));
-                text = snap.providers.filter(p => !usable(p)).map(p => `${p.name} ?`).join(' · ');
+                this._renderBars(provs.filter(usable));
+                text = provs.filter(p => !usable(p)).map(p => `${p.name} ?`).join(' · ');
                 if (!text && !this._bars.visible)
                     text = 'AI –';
             } else {
-                text = snap.providers.map(p => {
+                text = provs.map(p => {
                     if (!usable(p))
                         return `${p.name} ?`;
                     const max = Math.max(0, ...p.windows.map(w => w.used_pct));
@@ -577,6 +591,11 @@ class Indicator extends PanelMenu.Button {
         }
 
         for (const p of snap?.providers ?? []) {
+            if (notSetUp(p)) {
+                this._addText(`${p.name}: ${setupText(p)}`, 'aic-plan');
+                this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
+                continue;
+            }
             const head = new PopupMenu.PopupBaseMenuItem({reactive: false});
             const hb = new St.BoxLayout();
             hb.add_child(new St.Label({text: p.name, style_class: 'aic-provider'}));
@@ -626,7 +645,7 @@ class Indicator extends PanelMenu.Button {
         if (snap) {
             const copy = new PopupMenu.PopupMenuItem('Copy summary');
             copy.connect('activate', () => {
-                const txt = snap.providers.map(p => {
+                const txt = snap.providers.filter(p => !notSetUp(p)).map(p => {
                     const report = snap.settings?.weekly_report !== false ? lastReport(p) : null;
                     return `${p.name}: ` +
                         p.windows.map(w => `${w.label} ${Math.round(w.used_pct)}% (${noResetText(w) ?? `resets ${clock(w.resets_at)}`})`).join(', ') +
@@ -637,7 +656,7 @@ class Indicator extends PanelMenu.Button {
             this.menu.addMenuItem(copy);
 
             const pages = new PopupMenu.PopupSubMenuMenuItem('Open usage page');
-            for (const p of snap.providers.filter(x => Object.hasOwn(USAGE_PAGES, x.id))) {
+            for (const p of snap.providers.filter(x => Object.hasOwn(USAGE_PAGES, x.id) && !notSetUp(x))) {
                 const url = USAGE_PAGES[p.id];
                 pages.menu.addAction(p.name, () => {
                     try {
@@ -647,7 +666,10 @@ class Indicator extends PanelMenu.Button {
                     }
                 });
             }
-            this.menu.addMenuItem(pages);
+            if (!pages.menu.isEmpty())
+                this.menu.addMenuItem(pages);
+            else
+                pages.destroy();
         }
     }
 

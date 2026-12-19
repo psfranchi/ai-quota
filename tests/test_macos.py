@@ -498,6 +498,15 @@ class NotSetUpTests(unittest.TestCase):
         self.assertEqual(render.line(both), "AI –")
         self.assertEqual(render.swiftbar_title(both), "AI –")
 
+    def test_compat_fixture_matches_the_cli(self):
+        # tests/compat/check.sh expects the GNOME top bar to read "Codex 12%" for
+        # this fixture, and the menu line to start as setup_text does.
+        snap = compat_fixture("notsetup")
+        self.assertIs(snap["providers"][0]["not_set_up"], True)
+        self.assertEqual(render.swiftbar_title(snap), "Codex 12%")
+        self.assertEqual(f"Claude: {render.setup_text(snap['providers'][0])}",
+                         "Claude: not set up on this machine (run `claude` once to log in)")
+
     def test_menu_shows_one_dim_line(self):
         lines = sb_lines(not_set_up_snap())
         SwiftBarTests().assert_safe(lines)

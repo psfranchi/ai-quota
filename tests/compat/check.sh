@@ -25,7 +25,7 @@ UUID="ai-quota@psfranchi.github.io"
 HELPER="unsafe-mode@compat"   # test-only extension: turns on unsafe mode for Shell.Eval
 COMPAT=/src/compat
 EXT_SRC=/src/extension
-FIXTURES="normal warning stale error coverage"
+FIXTURES="normal warning stale error coverage notsetup"
 
 export HOME=/home/tester
 export XDG_CONFIG_HOME="$HOME/.config" XDG_CACHE_HOME="$HOME/.cache" XDG_DATA_HOME="$HOME/.local/share"
@@ -103,6 +103,17 @@ check_breakdown() {
   found="$(eval_ok "String((function f(a) { return a.get_children().some(c => c.text === 'not started' || f(c)); })($ind.menu.box))" "not started")"
   [ "$found" = '"true"' ] || fail "fixture coverage: no 'not started' label ($found)"
   say "fixture coverage: breakdown kept open across refresh and reopen; 'not started' shown"
+}
+
+# With the notsetup fixture (Claude has no login here) and the menu open: the
+# top bar shows only Codex, and the menu has one "Claude: not set up on this
+# machine (...)" line instead of the Claude windows / error.
+check_not_set_up() {
+  local label="$1" found
+  [ "$label" = '"Codex 12%"' ] || fail "fixture notsetup: expected label \"Codex 12%\", got ${label:-unknown}"
+  found="$(eval_ok "String((function f(a) { return a.get_children().some(c => (typeof c.text === 'string' && c.text.startsWith('Claude: not set up on this machine (')) || f(c)); })($ind.menu.box))" "not set up line")"
+  [ "$found" = '"true"' ] || fail "fixture notsetup: no 'Claude: not set up on this machine' line ($found)"
+  say "fixture notsetup: Claude left out of the top bar; menu says not set up"
 }
 
 in_session() {
@@ -191,6 +202,7 @@ in_session() {
         ''|*[!0-9]*|0) fail "fixture $fx: menu has no items (${items:-unknown})" ;;
       esac
       [ "$fx" = coverage ] && check_breakdown
+      [ "$fx" = notsetup ] && check_not_set_up "$label"
       eval_ok "$ind.menu.close(false); 'ok'" "menu close ($fx)" > /dev/null
       # An empty label is only fine when the "bars" style drew its mini bars.
       bars="$(eval_ok "$ind._bars.visible ? $ind._bars.get_n_children() : 0" "bars ($fx)")"

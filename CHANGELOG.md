@@ -4,6 +4,14 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+- GNOME extension: a provider that is not set up on this machine (`not_set_up` in the snapshot) is
+  left out of the top bar, notifications, "Copy summary" and "Open usage page", and the menu shows
+  one dim "Claude: not set up on this machine (run `claude` once to log in)" line, as SwiftBar
+  and the CLI have since 0.7.1 (no more `Claude ?`).
+
 ## [0.7.2] - 2026-12-19
 
 ### Changed
